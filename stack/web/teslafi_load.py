@@ -23,12 +23,14 @@ from pathlib import Path
 
 import psycopg
 
-from zoneinfo import ZoneInfo
 
+import zonelist
+
+import identity
 from history import cut, fill_after_import, live_since, write_history
 from teslafi_import import USABLE_KWH, iter_samples, replay
 
-TZ = ZoneInfo(os.environ.get("TZ", "America/Los_Angeles"))
+TZ = zonelist.zone(os.environ.get("TZ"))
 PROGRESS_ROWS = 20000
 
 
@@ -85,6 +87,11 @@ def parse(path: Path, progress=None) -> dict:
         return replay(watched(iter_samples(fh)), edges=True)
 
 
+def make_of_export(vin: str | None) -> str:
+    """A TeslaFi export is a Tesla's unless its VIN says another maker's (the demo's Lucid)."""
+    return identity.make_of(vin, None) or "Tesla"
+
+
 def store(path: Path, out: dict, vin: str, name: str, conn) -> dict:
     """Write a parsed export; the file's hash is its import id, so loading it again replaces what it loaded.
     It stops where a live source began, so the export never rewrites what that source logged."""
@@ -92,7 +99,10 @@ def store(path: Path, out: dict, vin: str, name: str, conn) -> dict:
     until = live_since(conn, vin)
     if until:
         out = cut(out, until)
-    counts = write_history(conn, vin, name, "Tesla", veh.get("model"), USABLE_KWH.get(veh.get("model") or ""), out, file_hash(path), path.name, TZ)
+    make = make_of_export(vin)
+    model = veh.get("model")
+    kwh = USABLE_KWH.get(model or "") or USABLE_KWH.get(identity.split_model(model)[0] or "")
+    counts = write_history(conn, vin, name, make, model, kwh, out, file_hash(path), path.name, TZ)
     counts["trip_facts"], counts["charge_facts"] = fill_after_import(conn, vin, TZ)
     return counts
 

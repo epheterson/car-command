@@ -29,17 +29,19 @@
   </div>
 </section>
 <section class="group" id="hold">
-  <h2 class="sec">Charging hold {% call info("What it does") %}At home, a charge inside these hours is paused after 10 minutes and started again half a minute after they end. Started by hand, it's left alone until then. Unplugging resets it.{% endcall %}</h2>
+  <h2 class="sec">Charging hold {% call info("What it does") %}At home, a charge inside these hours is paused after 10 minutes and started again half a minute after they end. Started by hand, it's left alone until then. A charge already running when they begin finishes, unless Stop a charge already running is on. Unplugging resets it.{% endcall %}</h2>
   <div class="group-b">
     <input type="hidden" name="hold_shown" value="1">
     {% for c in cmd_cars if c.way %}
     <div class="set-row hold"><span class="set-l"><label for="hold-{{ c.vin }}">{{ c.name }}</label><span class="set-s">{% if c.hold_last %}{{ c.hold_last }}{% elif c.hold %}On{% else %}Off{% endif %}</span></span>
       <div class="set-c hold-c">{{ s.time('hold_from_' ~ c.vin, c.hold_rule['from'], 'Hold ' ~ c.name ~ ' from') }}<span class="muted">to</span>{{ s.time('hold_until_' ~ c.vin, c.hold_rule['until'], 'Hold ' ~ c.name ~ ' until') }}{{ s.switch('hold_' ~ c.vin, c.hold, 'Hold ' ~ c.name ~ ' charging', id='hold-' ~ c.vin) }}</div></div>
+    <div class="set-row"><span class="set-l"><label for="hold-stop-{{ c.vin }}">Stop a charge already running</label><span class="set-s">Warns 10 minutes before</span></span>{{ s.switch('hold_stop_' ~ c.vin, c.hold_rule.get('stop_running'), 'Stop ' ~ c.name ~ ' charging when the hold begins', id='hold-stop-' ~ c.vin) }}</div>
     {% else %}
     <div class="empty">No car takes commands yet</div>
     {% endfor %}
   </div>
 </section>
+{% if not no_tesla %}
 <section class="group" id="fleet">
   <h2 class="sec">Tesla API {% call info("What counts") %}Every call Car Command makes to Tesla's Fleet API and every signal a car streams, counted on disk by car and kind. Tesla gives each account a monthly credit; use past it is billed. Only calls Tesla bills are counted. Months run in UTC, as Tesla's billing months do. The signing proxy's own handshakes with the car aren't seen here.{% endcall %}</h2>
   <div class="group-b fleet">
@@ -71,6 +73,7 @@
     </details>
   </div>
 </section>
+{% endif %}
 {{ s.savebar() }}
 </form>
 {% endblock %}

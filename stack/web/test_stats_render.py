@@ -105,20 +105,13 @@ def text(html):
 
 def test_a_month_five_days_in_reads_like_spans_with_a_projection(env):
     html = env.get_template("stats.html").render(**context())
-    head = html[html.index('<table class="cmp">') : html.index("</thead>")]
-    assert "Oct 1–5" in head and "Sep 1–5" in head and "12-mo avg, 1–5" in head and "September" not in head
+    assert '<table class="cmp">' not in html, "the tiles carry the comparison; no table repeats them"
+    assert 'title="Sep 1–5: 60 mi"' in html and "12-mo avg, 1–5 of " in html and "September" not in html[html.index("stats-t") : html.index("mbars")]
     assert "vs Sep 1–5" in html and "so far" not in html and " pace<" not in html
     assert "on pace for ~345" in text(html), "51 mi in 4.58 of 31 days"
     assert 'class="mp"' in html and "on pace for ~345 mi" in text(html), "the October bar carries its lighter extension"
     # Oct 1–5 against Sep 1–5 is 51 against 60, not 51 against all of September's 382
     assert "▼ 15% vs Sep 1–5" in text(html) and "87%" not in text(html)
-
-
-def test_vs_average_bars_never_exceed_their_half_of_the_track(env):
-    html = env.get_template("stats.html").render(**context())
-    widths = [float(w) for w in re.findall(r'<i class="(?:up|down|flat)(?: cap)?" style="width:([\d.]+)%"', html)]
-    assert widths and max(widths) <= 50.0
-    assert 'class="up cap"' in html, "charging cost $23.76 against an average of $10.50 is +126%: capped at the end"
 
 
 def test_no_explanatory_paragraph_on_stats(env):
@@ -232,15 +225,12 @@ def test_a_segmented_radio_never_sits_over_its_label():
     assert "pointer-events:none" in css.split(".segmented input {")[1].split("}")[0], "the hidden radio takes no click: the label's own text is what is tapped"
 
 
-def test_a_comparison_with_no_average_has_no_average_column(env):
-    """A car's first month has no earlier months to average: "12-mo avg (0)" over a column of dashes is dropped, with its bars."""
+def test_a_comparison_with_no_average_says_nothing_about_one(env):
+    """A car's first month has no earlier months to average."""
     ctx = context()
     first = statspage.by_month([month(2026, 10, 51, 79, 23.76)])
     ctx["cmp"] = statspage.compare(first, (2026, 10), ctx["fraction"], (2026, 10), first)
     assert all(m["avg"] is None for m in ctx["cmp"])
     html = env.get_template("stats.html").render(**ctx)
-    head = html[html.index('<table class="cmp">') : html.index("</thead>")]
-    assert "12-mo avg" not in head and "vs average" not in head and head.count("<th") == 4
-    body = html[html.index("</thead>") : html.index("</table>", html.index("</thead>"))]
-    assert body.count("<tr>") and all(row.count("<td") == 3 for row in body.split("<tr>")[1:]) and "(0)" not in html
-    assert "vs average" in env.get_template("stats.html").render(**context())
+    assert "vs avg" not in text(html) and "12-mo avg" not in html
+    assert "vs avg" in text(env.get_template("stats.html").render(**context()))

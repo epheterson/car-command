@@ -1,27 +1,27 @@
 # Sources
 
-Every source writes to the same tables, so one install can mix them: a Lucid through the connector beside two Teslas from TeslaFi, say.
+Every source writes to the same tables, so one install can mix them: a Lucid through the connector beside two Teslas from TeslaFi, say. Lucid and Tesla are the brands tested here.
 
 Add sources on **Settings › Cars and sources**. Each is tested before it is kept, sealed with `CC_SECRET_KEY`, and shown with whether it is working. Values already in `stack/.env` (`TESLAFI_TOKENS`, `TESLAMATE_DB_URL`) still work, and the page moves them into the app with one click.
 
 | Source | Live data | Drive route and power | Charge curve | History before you connect | Setup |
 |---|---|---|---|---|---|
+| Lucid Gravity ([what it stores and asks](lucid.md)) | each minute, every 15 s driving | route only | yes | none: history starts the day you connect | e-mail and password, once |
 | Tesla, direct | about once a second with the [stream](tesla-stream.md) (Compose only for now); none without it | both | yes | import from TeslaFi or TeslaMate | a [Tesla developer app](tesla-app.md), its key on your domain, a tap per car |
 | TeslaFi | each minute | both | yes | the export | a token per car |
 | TeslaMate | as TeslaMate records | both | yes | its database | its database address |
 | Tessie | none (history only) | both | yes | its API | a Tessie token |
-| Lucid | each minute, every 15 s driving | route only | yes | none | e-mail and password, once |
 | Other brands (CarConnectivity) | per connector | route | per connector | none | the brand and its sign-in |
 
 ## Lucid
 
-Through [CarConnectivity-connector-lucid](https://github.com/epheterson/CarConnectivity-connector-lucid). Sign in once on Settings › Cars and sources: the connector keeps only the refresh token Lucid returns, sealed with `CC_SECRET_KEY`, and not the password. Without the site, `make lucid-login` writes the token to `stack/secrets/lucid-token.json`; `docker compose -f stack/docker-compose.yml up -d` starts the connector.
+Through [CarConnectivity-connector-lucid](https://github.com/epheterson/CarConnectivity-connector-lucid); [Lucid](lucid.md) covers what is stored, how often it asks and how to revoke. Lucid offers no history to import, so the log starts the day you connect. Sign in once on Settings › Cars and sources: the connector keeps only the refresh token Lucid returns, sealed with `CC_SECRET_KEY`, and not the password. Without the site, `make lucid-login` writes the token to `stack/secrets/lucid-token.json`; `docker compose -f stack/docker-compose.yml up -d` starts the connector.
 
 Speed, tires, cabin temperature, Halo Secure, plug state, pack health and the update flag all come through. Lucid rate-limits per account, so run one logger per account (the Lucid app alongside is fine).
 
 ## Tesla
 
-Pick one route per car.
+Pick one route per car. The easy one is the TeslaFi or TeslaMate you already run; direct is a [checklist](tesla-app.md#the-checklist) and costs [roughly $2 to $3 a car a month](costs.md#tesla-fleet-api).
 
 - **Direct.** **Settings › Cars and sources › Connect Tesla** walks through it: your own app at developer.tesla.com, its key published on your domain and registered with Tesla, Sign in with Tesla, and the key added to each car from your phone. [Making the Tesla app](tesla-app.md) covers each field. It needs the site on HTTPS at a hostname you control, the app's Client ID, secret and domain, entered on that page (no restart; `.env` still works), and the key's path open to the internet with no sign-in in front of it. Tesla bills its API per use and asks for a card; see developer.tesla.com for prices. Drives and charges come only from the [live stream](tesla-stream.md), which needs Docker Compose for now and one public address, with no port opened at home. Without the stream, this route gives the car list, what Tesla billed for each Supercharger session ([costs](costs.md)) and the Powerwall, but no drives or charges.
 - **TeslaMate, live.** Add its Postgres address (or `TESLAMATE_DB_URL` in `stack/.env`). Car Command reads positions, drives, charges, sleeps and software updates: the newest position every minute, and a rolling window replayed every ten minutes. It writes nothing to TeslaMate. Its database must be reachable from this stack: publish its port, or join the two compose networks.
@@ -30,7 +30,7 @@ Pick one route per car.
 
 ## Other brands
 
-Through the [CarConnectivity connectors](https://github.com/tillsteinbach/CarConnectivity#connectors). **Settings › Cars and sources › Add a source › Other brand**, then pick the brand and give its sign-in:
+Through the [CarConnectivity connectors](https://github.com/tillsteinbach/CarConnectivity#connectors). **Settings › Cars and sources › Add a source › Other brands (untested)**, then pick the brand and give its sign-in:
 
 | Brand | Connector, at the release offered | Asks for |
 |---|---|---|

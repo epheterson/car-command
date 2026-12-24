@@ -169,3 +169,51 @@ def test_a_stretch_much_longer_than_its_distance_is_a_window_and_a_short_one_is_
 def test_only_silences_that_began_after_the_floor_are_filled():
     assert nosignal.plan(LOST, [], begun_after=T0 + 61 * M) == []
     assert len(nosignal.plan(LOST, [], begun_after=T0 + 60 * M)) == 1
+
+
+def test_a_no_signal_drive_made_again_takes_back_its_id(monkeypatch):
+    """Tags and hides are kept under the drive's id; a new one after each rebuild lost them."""
+    from datetime import datetime, timedelta, timezone
+
+    import driveedits
+    import history
+
+    at = datetime(2026, 11, 3, 17, 0, tzinfo=timezone.utc)
+    gap = {
+        "start": at,
+        "end": at + timedelta(minutes=40),
+        "start_odometer": 100.0,
+        "destination_odometer": 130.0,
+        "start_lat": 39.0,
+        "start_lon": -89.0,
+        "end_lat": 39.1,
+        "end_lon": -89.1,
+        "kwh": None,
+    }
+    monkeypatch.setattr(history.nosignal, "plan", lambda *a: [gap])
+    monkeypatch.setattr(driveedits, "lock", lambda *a: None)
+    monkeypatch.setattr(driveedits, "forget", lambda *a: None)
+    wrote = []
+
+    class Conn:
+        def execute(self, sql, params=None):
+            self.row = ("cc_gap_drives",) if "to_regclass" in sql else None
+            if sql.startswith("INSERT INTO trips"):
+                wrote.append((sql, params))
+                self.row = (params[0] if "(id, " in sql else 77,)
+            if sql.startswith("INSERT INTO cc_gap_drives"):
+                wrote.append(params[0])
+            return self
+
+        def fetchone(self):
+            return self.row
+
+        def fetchall(self):
+            return []
+
+    history.fill_gaps(Conn(), "ALPHA", at, ids={at: 41})
+    (sql, params), marked = wrote
+    assert "(id, vin," in sql and params[0] == 41 and marked == 41 and sql.count("%s") == len(params)
+    wrote.clear()
+    history.fill_gaps(Conn(), "ALPHA", at)
+    assert wrote[1] == 77 and wrote[0][0].count("%s") == len(wrote[0][1])

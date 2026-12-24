@@ -1,8 +1,10 @@
 """Fixing a drive by hand: the pure rules (when two drives merge, where a cut can fall, which
 readings look wrong), the routes that carry them out, and that the lists leave out what a merge took in."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -366,3 +368,79 @@ def test_the_merge_offer_built_from_rows_names_the_partner_the_page_posts(monkey
     assert offers["merge_offer"]["start"] == nxt["start_date"], "the merge form posts the partner's start; without it the page fails"
     html = render_drive(**offers)
     assert f'name="partner" value="{nxt["start_date"].isoformat()}"' in html
+
+
+class Store:
+    """The two tables a merge or a cut moves energy between, as much of a connection as they need."""
+
+    def __init__(self, extras):
+        self.trips = {T0: self.trip(1, T0, 20, 100, 110), T0 + 25 * M: self.trip(2, T0 + 25 * M, 10, 110, 140)}
+        self.extras = {start: {"fsd_miles": f, "kwh": k} for start, (f, k) in extras.items()}
+        self.before = None
+
+    def trip(self, tid, start, minutes, odo0, odo1):
+        row = dict.fromkeys(driveedits.TRIP_COLS)
+        return {**row, "id": tid, "vin": VIN, "start_date": start, "destination_date": start + minutes * M, "start_odometer": odo0, "destination_odometer": odo1}
+
+    def execute(self, sql, p=()):
+        rows = []
+        if "to_regclass" in sql:
+            rows = [{"t": p[0] if p[0] == "cc_trip_extras" else None}]
+        elif sql.startswith("SELECT fsd_miles, kwh"):
+            rows = [dict(self.extras[p[1]])] if p[1] in self.extras else []
+        elif sql.startswith("DELETE FROM cc_trip_extras"):
+            self.extras.pop(p[1], None)
+        elif sql.startswith("INSERT INTO cc_trip_extras"):
+            self.extras[p[1]] = {"fsd_miles": p[2], "kwh": p[3]}
+        elif sql.startswith("INSERT INTO trips"):
+            self.trips[p["start_date"]] = {**p, "id": 3}
+            rows = [{"id": 3}]
+        elif sql.startswith("SELECT id, vin, start_date"):
+            want = p[3] if "BETWEEN" in sql else p[1]
+            rows = [t for t in self.trips.values() if t["start_date"] == want]
+        elif sql.startswith("UPDATE cc_drive_edits SET a_id"):
+            self.before = json.loads(p[4])
+        return Cursor(rows)
+
+
+class Cursor:
+    rowcount = 1
+
+    def __init__(self, rows):
+        self.rows, self.description = rows, [SimpleNamespace(name=k) for k in rows[0]] if rows else []
+
+    def fetchall(self):
+        return self.rows
+
+
+def made(store, kind, b_start, data=None):
+    edit = {"id": 1, "vin": VIN, "kind": kind, "a_start": T0, "b_start": b_start, "a_id": None, "b_id": None, "data": data, "after": None}
+    assert driveedits._apply(store, edit)
+    return {**edit, "before": store.before, "b_id": 2 if kind == "merge" else 3}
+
+
+def test_a_merged_drive_carries_both_drives_miles_on_autopilot_and_energy_and_undo_gives_them_back():
+    second = T0 + 25 * M
+    was = {T0: {"fsd_miles": 4.0, "kwh": 3.0}, second: {"fsd_miles": 6.0, "kwh": 9.0}}
+    store = Store({T0: (4.0, 3.0), second: (6.0, 9.0)})
+    edit = made(store, "merge", second)
+    assert store.extras[T0] == {"fsd_miles": 10.0, "kwh": 12.0}
+    driveedits._unapply(store, edit, forget_now=False)
+    assert store.extras == was
+
+
+def test_a_merge_with_one_drives_energy_unknown_does_not_pass_off_the_other_as_the_whole():
+    store = Store({T0: (None, 3.0)})
+    edit = made(store, "merge", T0 + 25 * M)
+    assert T0 not in store.extras
+    driveedits._unapply(store, edit, forget_now=False)
+    assert store.extras == {T0: {"fsd_miles": None, "kwh": 3.0}}
+
+
+def test_a_cut_drive_shares_them_by_miles_and_undo_puts_them_together():
+    store = Store({T0: (8.0, 4.0)})
+    cut = T0 + 5 * M
+    edit = made(store, "split", cut, {"odometer": 107.5, "latitude": None, "longitude": None})
+    assert store.extras == {T0: {"fsd_miles": 6.0, "kwh": 3.0}, cut: {"fsd_miles": 2.0, "kwh": 1.0}}
+    driveedits._unapply(store, edit, forget_now=False)
+    assert store.extras == {T0: {"fsd_miles": 8.0, "kwh": 4.0}}

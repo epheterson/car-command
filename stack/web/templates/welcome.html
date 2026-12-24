@@ -2,21 +2,20 @@
 {% block title %}Set up · Car Command{% endblock %}
 {% block body %}
 {% import "_icons.html" as icm %}
+{% set failed = (sources or [])|selectattr('state', 'equalto', 'bad')|list %}
+{% set waiting = (sources or [])|selectattr('state', 'equalto', 'wait')|list %}
 <div class="hero">
   <span class="hero-mark">{{ icm.brand_mark("arrive") }}</span>
-  <h1>Nothing here yet</h1>
-  <p class="lede">No connector is reporting a car and no history has been imported.</p>
+  <h1>{% if waiting %}Waiting for your car{% elif failed %}Your car is not connected yet{% else %}Nothing here yet{% endif %}</h1>
+  {% if not sources %}<p class="lede">Add your car's source to start logging.</p>
+  <div class="acts"><a class="btn primary" href="{{ root }}/settings/cars#add">Add your car</a></div>{% endif %}
 </div>
-<div class="two">
-  <section>
-    <h2>Log a car live</h2>
-    <p class="lede">Add a source under <a href="{{ root }}/settings/cars">Settings › Cars and sources</a>.</p>
-    {% if connector %}<p class="muted small">{{ connector }}</p>{% else %}<p class="muted small">No source is set up yet.</p>{% endif %}
-  </section>
-  <section>
-    <h2>Or bring history in</h2>
-    <p class="lede">A TeslaFi export or a TeslaMate database, from the browser.</p>
-    <div class="acts"><a class="btn primary" href="{{ root }}/settings/cars#import">Import history</a></div>
-  </section>
-</div>
+{% if sources %}
+<div class="settings first-run"><div class="group-b">
+  {% for s in sources %}<div class="set-row"><span class="set-l">{{ s.what }}<span class="set-s"><span class="sstate"><span class="sdot {{ s.state }}" aria-hidden="true"></span><span role="status">{{ s.text }}</span></span></span></span><div class="set-c">{% if s.state == 'bad' %}<a class="btn sm primary" href="{{ root }}/settings/cars#{{ 'add' if s.kind != 'lucid' else 'add-lucid' }}">{{ 'Sign in again' if s.kind == 'lucid' else 'Fix' }}</a>{% else %}<a class="btn sm" href="{{ root }}/settings/cars#accounts">Details</a>{% endif %}</div></div>{% endfor %}
+  {% if connector and sources|selectattr('kind', 'in', ['lucid', 'carconnectivity'])|list %}<div class="set-row"><span class="set-l"><span class="warn">CarConnectivity is not running</span></span><div class="set-c"><a class="btn sm" href="{{ root }}/settings/cars">How to start it</a></div></div>{% endif %}
+</div></div>
+{% endif %}
+<p class="first-history"><span class="muted">Past drives from TeslaFi or TeslaMate?</span> <a class="btn sm" href="{{ root }}/settings/cars#import">Import history</a></p>
+{% if waiting %}<script>setInterval(function () { if (!document.hidden) location.reload(); }, 20000);</script>{% endif %}
 {% endblock %}

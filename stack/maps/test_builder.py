@@ -1,6 +1,6 @@
 import hashlib
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from builder import Builder, RateLimited
@@ -362,3 +362,37 @@ def test_a_failed_swap_is_a_build_failure_with_backoff(tmp_path):
     assert s.failures == 1 and s.wait_until is not None and s.build["status"] == "failed"
     assert not (tmp_path / "current").exists() and not (tmp_path / "builds" / "v1").exists()
     assert not _os.path.lexists(tmp_path / "current.tmp")
+
+
+def test_the_tile_build_is_told_how_many_threads(tmp_path):
+    # left alone it takes every core, and each thread holds its own share of the graph in memory
+    s, b, _ = make(tmp_path)
+    seen, run = [], b.run
+    b.run = lambda argv: (seen.append(argv), run(argv))[1]
+    b.step()
+    cfg = next(a for a in seen if a[0] == "valhalla_build_config")
+    assert cfg[cfg.index("--mjolnir-concurrency") + 1] == "4"
+    assert cfg[cfg.index("--mjolnir-max-cache-size") + 1] == "100000000"
+
+
+def test_out_of_memory_is_said_and_not_tried_again_every_day(tmp_path):
+    s, b, _ = make(tmp_path)
+    clock = [NOW]
+    b.now = lambda: clock[0]
+    run, builds = b.run, []
+
+    def killed(argv):
+        if argv[0] == "valhalla_build_tiles":
+            builds.append(1)
+            raise subprocess.CalledProcessError(-9, argv)
+        return run(argv)
+
+    b.run = killed
+    for _ in range(12):
+        b.step()
+        clock[0] += timedelta(hours=30)
+    assert len(builds) == 3 and b.step() == "stopped"
+    assert "ran out of memory" in s.build["error"]
+    s.reset_backoff()  # a region added or dropped, or Retry
+    b.run = run
+    assert b.step() == "built v1"

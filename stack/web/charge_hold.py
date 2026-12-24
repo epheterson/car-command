@@ -6,7 +6,8 @@ stopped once it has run GRACE,
 and the car is started again RESUME_AFTER past the end of the hours. Started again by hand
 after a stop, a car is left alone until then. Unplugging forgets the stop, so a car that
 leaves and comes back is held again. A charge already running when the hours begin (the
-night's charge, finishing in the morning) is left to finish. A charge stopped inside the hours some other way (by hand, from the app) is
+night's charge, finishing in the morning) is left to finish, unless the car's rule says
+`stop_running`: then it is said WARN before the hours begin and stopped as they do. A charge stopped inside the hours some other way (by hand, from the app) is
 started at midnight all the same, unless the car is full by then.
 
 GRACE is there because a Tesla on its own schedule charges for three to six minutes after
@@ -31,8 +32,9 @@ import clockfmt
 LOG = logging.getLogger("carcommand.hold")
 
 GRACE = timedelta(minutes=10)
-RETRY_AFTER = timedelta(minutes=3)  # a stop the car has not taken by then is sent again, once
+REFUSALS = 2  # stops the car refused (the command failed) before the rule gives up on it
 RESUME_CHECK = timedelta(minutes=10)  # a car told to start that is not charging by then is said
+WARN = timedelta(minutes=10)  # a charge still running this long before the hours begin is said (with stop_running)
 RESUME_AFTER = timedelta(seconds=30)  # the hours are read this late, so the start lands inside the cheaper rate
 DEFAULTS = {"from": "06:00", "until": "00:00"}
 TICK_S = 60
@@ -40,11 +42,14 @@ STATE_PREFIX = "charge_hold:"
 
 
 def rule_for(rules: dict | None, vin: str) -> dict | None:
-    """The car's rule from settings ({vin: {"from", "until"}}), or None when it is off."""
+    """The car's rule from settings ({vin: {"from", "until", "stop_running"}}), or None when it is off."""
     r = (rules or {}).get(vin)
     if not isinstance(r, dict):
         return None
-    return {"from": hhmm(r.get("from"), DEFAULTS["from"]), "until": hhmm(r.get("until"), DEFAULTS["until"])}
+    out = {"from": hhmm(r.get("from"), DEFAULTS["from"]), "until": hhmm(r.get("until"), DEFAULTS["until"])}
+    if r.get("stop_running") is True:
+        out["stop_running"] = True
+    return out
 
 
 def hhmm(text, default: str) -> str:
@@ -57,11 +62,12 @@ class Memory:
 
     since: str | None = None  # first seen charging inside the hours
     held: str | None = None  # when the rule stopped it
-    stopped: bool = False  # the stop was seen to take
-    tries: int = 0  # stops sent
-    let_go: bool = False  # started again by hand, or the stop never took: hands off until the hours end
+    stopped: bool = False  # the car was seen not charging after the stop
+    tries: int = 0  # stops the car refused
+    let_go: bool = False  # started again by hand, or the stop kept failing: hands off until the hours end
     resumed: str | None = None  # when the rule started it again
     night: bool = False  # charging since before the hours began: left to finish
+    warned: str | None = None  # when a charge still running before the hours was said
 
     @classmethod
     def of(cls, d: dict | None) -> "Memory":
@@ -112,6 +118,7 @@ def step(car: dict, mem: Memory, now: datetime, cfg: dict) -> Step:
     charging = car.get("status") == "Charging"
     home = car.get("at_home") is True
     plugged = car.get("plugged")
+    stop_running = cfg.get("stop_running") is True
     out = Step(memory=Memory.of(mem.as_dict()))
     m = out.memory
 
@@ -130,27 +137,16 @@ def step(car: dict, mem: Memory, now: datetime, cfg: dict) -> Step:
             if m.held:
                 m.stopped = True
             return out
-        if not home or m.let_go or m.night:
+        if not home or m.let_go or (m.night and not stop_running):
             return out
         m.since = m.since or now.isoformat()
         if m.held:
-            if m.stopped:
-                # Charging again after the stop took: started by hand. Leave it be.
-                m.let_go = True
-                return out
-            if _age(now, m.held) < RETRY_AFTER:
-                return out
-            if m.tries < 2:
-                m.tries += 1
-                out.action = "stop"
-                return out
+            # Charging after our stop was accepted: the owner started it again. Hands off.
             m.let_go = True
-            out.kind = "command"
-            out.say = f"{name} is still charging at home after two stops. Stop it from the car's app if you don't want it charging now."
             return out
-        if _age(now, m.since) < GRACE:
-            return out
-        m.held, m.tries, m.since = now.isoformat(), 1, None
+        if not m.night and _age(now, m.since) < GRACE:
+            return out  # a charge running since before the hours (stop_running) has had its warning
+        m.held, m.tries, m.since, m.night = now.isoformat(), 0, None, False
         out.action = "stop"
         out.say = f"Paused {name} charging at home ({_hm(now.time())}). It starts again at {_hm(end)}. Start it yourself and Car Command leaves it alone until then."
         return out
@@ -175,6 +171,9 @@ def step(car: dict, mem: Memory, now: datetime, cfg: dict) -> Step:
     if m.since:
         m.since = None
     m.night = charging
+    if stop_running and charging and home and _age(now, m.warned) > WARN and inside(now.time(), (datetime.combine(now.date(), start) - WARN).time(), start):
+        m.warned = now.isoformat()
+        out.say = f"{name} is still charging at home. Car Command stops it at {_hm(start)}; start it again after that and it's left alone."
     return out
 
 
@@ -231,6 +230,12 @@ class Worker:
             if not ok:
                 name = car.get("name") or "The car"
                 out.say, out.kind = f"Car Command couldn't {'pause' if out.action == 'stop' else 'start'} {name} charging: {said}", "command"
+                if out.action == "stop":
+                    # Not sent, so not held: tried again next tick, said once, given up after REFUSALS.
+                    out.memory = Memory.of({**mem.as_dict(), "tries": mem.tries + 1})
+                    out.memory.let_go = out.memory.tries >= REFUSALS
+                    if mem.tries:
+                        out.say = None
                 if out.action == "start":
                     out.memory = Memory(resumed=now.isoformat())  # checked again in ten minutes, said once
         if out.memory != mem:

@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import billed
+import chargestart
 import facts
 import lucidrecords
 
@@ -34,6 +35,7 @@ def conn(tmp_path):
         c.execute(SCHEMA)
         c.execute(facts.DDL[facts.DDL.index("CREATE TABLE IF NOT EXISTS cc_charge_facts") :])
         c.execute(billed.DDL)
+        c.execute(chargestart.DDL)
         c.execute(lucidrecords.DDL)
         yield c
     srv.cleanup()

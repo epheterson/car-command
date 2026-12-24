@@ -110,7 +110,7 @@ def test_with_no_connector_and_no_history_the_front_page_says_what_to_do(client,
     r = client.get("/")
     assert r.status_code == 200
     assert "Nothing here yet" in r.text
-    assert "connector" in r.text.lower()
+    assert 'class="btn primary" href="/settings/cars#add"' in r.text and r.text.count("btn primary") == 1, "adding a car is the one primary action"
     assert 'href="/settings/cars#import"' in r.text and "Import history" in r.text
     assert "make import" not in r.text and "teslafi_load.py" not in r.text and "docker" not in r.text, "the import is a button, not commands"
     assert "make demo" not in r.text and "carcommand demo" not in r.text, "the demo car would stay in this install"
@@ -120,6 +120,14 @@ def test_the_one_container_is_pointed_at_the_same_import(client, monkeypatch, zo
     monkeypatch.setenv("CC_INSTALL", "one-container")
     text = client.get("/").text
     assert 'href="/settings/cars#import"' in text and "docker" not in text and "make import" not in text
+
+
+def test_a_source_added_before_a_car_reports_is_said_to_be_waiting(bare, client, zoned, monkeypatch):
+    row = {"kind": "lucid", "enabled": True, "config": {"pending": False}, "plain": "x", "last_error": None}
+    for change, said in (({}, "Signed in, waiting for the first reading"), ({"config": {"pending": True}}, "Signing in"), ({"last_error": "Lucid is limiting sign-ins for now."}, "limiting sign-ins")):
+        monkeypatch.setattr(bare, "first_run_sources", lambda change=change: __import__("carspage").first_run([{**row, **change}], []))
+        text = client.get("/").text
+        assert said in text and "Nothing here yet" not in text and "No source" not in text and "docker" not in text
 
 
 @pytest.mark.parametrize(

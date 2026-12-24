@@ -236,6 +236,16 @@ def test_a_running_backfill_is_marked_for_in_place_updates_and_the_pages_never_r
     assert "location.reload" not in html and "http-equiv" not in html.lower() and "setTimeout" not in html.split('data-bf')[1][:3000]
 
 
+def test_the_garage_switch_with_no_passkey_enrolled_goes_to_the_server_for_its_message():
+    from pathlib import Path
+
+    js = (Path(__file__).parent / "static" / "shell.js").read_text()
+    part = js[js.index("the garage's main switch") : js.index("The Powerwall history backfill's bar")]
+    # the challenge answered "no passkey here yet": remembered, so the tap is sent and the server says what to do
+    assert "pkNone = !o.ok" in part and "canPk() && !pkNone ?" in part
+    assert part.index("pkNone = !o.ok") < part.index("function confirmed")
+
+
 def test_the_script_polls_every_few_seconds_stops_when_done_or_hidden_and_never_reloads():
     from pathlib import Path
 

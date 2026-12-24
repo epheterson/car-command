@@ -203,7 +203,7 @@ KINDS = {
     "charge_start": "Charging started",
     "charge_done": "Charging finished",
     "parked": "Parked",
-    "driving": "Set off",
+    "driving": "Started driving",
     "arrived": "Arrived at a place",
     "low_battery": "Battery low",
     "unlocked": "Left unlocked",
@@ -222,6 +222,7 @@ KINDS = {
     "ea_plan": "Electrify America plan ending",
     "tire": "Tire warning",
     "connector": "Connector down or back",
+    "service": "Service down or back",
     "drive_summary": "Drive summary",
     "daily_summary": "Daily summary",
     "plug_reminder": "Plug-in reminder",
@@ -240,8 +241,12 @@ GROUPS = (
     ("Security", ("occupant", "alarm", "unlocked", "door", "window", "port", "garage_open", "sentry", "sentry_usb")),
     ("Car health", ("battery_warning", "tire", "update", "keyfob", "fault", "ea_plan")),
     ("Summaries", ("drive_summary", "daily_summary")),
-    ("System", ("connector", "data", "login", "command", "tesla_api")),
+    ("System", ("connector", "service", "data", "login", "command", "tesla_api")),
 )
+
+# What a car does, as opposed to what Car Command itself does (System): the events a home automation can
+# start from, published over MQTT whatever the alert switches say.
+CAR_KINDS = tuple(k for name, kinds in GROUPS if name != "System" for k in kinds)
 
 # Kinds that mean nothing without a certain car or link. Settings › Alerts lists a kind only when the
 # install has what it needs (hidden_kinds); a hidden kind keeps whatever routing it was saved with.
@@ -273,7 +278,7 @@ def visible_groups(hidden) -> tuple:
     return tuple((title, kept) for title, keys in GROUPS if (kept := tuple(k for k in keys if k not in hidden)))
 
 
-CHANNELS = {"discord": "Discord", "telegram": "Telegram", "email": "E-mail", "pushover": "Pushover", "webhook": "Webhook"}
+CHANNELS = {"discord": "Discord", "telegram": "Telegram", "email": "E-mail", "pushover": "Pushover", "ntfy": "ntfy", "webhook": "Webhook"}
 
 
 def kinds_for(makes) -> dict[str, str]:
@@ -295,7 +300,7 @@ def routes_from(st: dict) -> dict[str, set[str]]:
 
 # What a channel added in Settings starts with: charging done, the alerts that mean something is wrong
 # or someone is near the car, and the site's own problems. The rest the person opts into.
-DEFAULT_KINDS = ("charge_done", "alarm", "occupant", "sentry", "login", "connector", "data", "tesla_api")
+DEFAULT_KINDS = ("charge_done", "alarm", "occupant", "sentry", "login", "connector", "service", "data", "tesla_api")
 
 
 def routes_with_channel(routes: dict[str, set[str]], have, new: str) -> dict[str, list[str]]:
@@ -338,6 +343,7 @@ WATCHED = (
     "soc",
     "odometer_mi",
     "place",
+    "place_named",
     "address",
     "locked",
     "doors_open",
@@ -411,12 +417,21 @@ class Watcher:
         self.lock = threading.Lock()
 
     def step(self, car: dict) -> list[tuple[str, str]]:
+        """The events as (kind, text)."""
+        return [(e["kind"], e["text"]) for e in self.events(car)]
+
+    def events(self, car: dict) -> list[dict]:
+        """The events as {kind, text, place}: `place` is the named place it happened at (the one left, for
+        a car that starts driving), never an address; None away from the named places."""
         # A stale Driving (reach.py) is the maker's cloud repeating its last values: a stale "Driving" is no
         # change to compare, and would keep a drive that ended at the last fix looking current (driving_at).
         if not car.get("vin") or not fresh_reading(car) or reach.stale_drive(car):
             return []
         with self.lock:
-            return self._step(car)
+            prev = self.last.get(car["vin"]) or self._restore(car["vin"], self.clock())
+            # only a name the owner gave: a place the site named itself may be a street
+            left = (prev or {}).get("place_named")
+            return [{"kind": k, "text": t, "place": (left if k == "driving" else car.get("place_named")) or None} for k, t in self._step(car)]
 
     def last_driving(self, vin: str) -> datetime | None:
         """The last moment this car was seen driving, or None: for a drive summary, which waits for the whole drive."""
@@ -644,12 +659,30 @@ def send_pushover(app_token: str | None, user_key: str | None, text: str, title:
         return False
 
 
-def send_webhook(url: str | None, token: str | None, text: str, kind: str = "other") -> bool:
-    """Any receiver that takes JSON: {"source", "kind", "summary"}, with the token as a
-    Bearer header when there is one; the shape a home hub's /alert endpoint reads."""
+def send_ntfy(server: str | None, topic: str | None, token: str | None, text: str, priority: int = 3) -> bool:
+    """ntfy, published as JSON to the server's root, so the topic (whoever knows it can read it) stays
+    out of the address. Priority 5 is ntfy's loudest."""
+    if not server or not topic:
+        return False
+    body = json.dumps({"topic": topic, "title": "Car Command", "message": text[:4000], "priority": priority}).encode()
+    headers = {"Content-Type": "application/json", "User-Agent": "carcommand/0.1"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(server, data=body, headers=headers), timeout=10) as resp:
+            return 200 <= resp.status < 300
+    except Exception as err:  # noqa: BLE001
+        LOG.warning("ntfy send failed: %s", err.__class__.__name__)
+        return False
+
+
+def send_webhook(url: str | None, token: str | None, text: str, kind: str = "other", fields: dict | None = None) -> bool:
+    """Any receiver that takes JSON: {"source", "kind", "summary"} plus `fields` (a car's event adds "car",
+    "place" and "at", for a hub's automations to match on), with the token as a Bearer header when there
+    is one; the shape a home hub's /alert endpoint reads."""
     if not url:
         return False
-    body = json.dumps({"source": "carcommand", "kind": kind, "summary": text[:4000]}).encode()
+    body = json.dumps({**(fields or {}), "source": "carcommand", "kind": kind, "summary": text[:4000]}).encode()
     headers = {"Content-Type": "application/json", "User-Agent": "carcommand/0.1"}
     if token:
         headers["Authorization"] = f"Bearer {token}"

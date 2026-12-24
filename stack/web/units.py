@@ -17,6 +17,11 @@ def c_to_f(c: float | None) -> float | None:
     return None if c is None else c * 9 / 5 + 32
 
 
+def fuel_word(dist: str, cur: str) -> str:
+    """What the car beside the EV burns, as its owner says it: "gas" with miles and dollars, else "petrol"."""
+    return "gas" if dist == "mi" and cur == "$" else "petrol"
+
+
 class Units:
     """How to say a quantity, in the system the operator picked.
 

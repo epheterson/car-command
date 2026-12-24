@@ -390,7 +390,9 @@ def test_a_connector_before_0_5_0_has_no_install_line(app, monkeypatch):
 def test_the_plans_are_read_from_the_held_tree_soonest_first(app, monkeypatch):
     soon = tree_050()
     soon["ea_plan_expires"] = L((datetime.now(timezone.utc) + timedelta(days=20)).isoformat())
-    monkeypatch.setattr(app, "_cache", {"garage_tree": (T0, {"V1": tree_050(), "V2": soon, "V3": tree_040()})})
+    later = tree_050()  # relative to today: the fixture's fixed 2027-01-01 came within 20 days on 2026-12-12
+    later["ea_plan_expires"] = L((datetime.now(timezone.utc) + timedelta(days=200)).isoformat())
+    monkeypatch.setattr(app, "_cache", {"garage_tree": (T0, {"V1": later, "V2": soon, "V3": tree_040()})})
     monkeypatch.setattr(app, "all_vehicles", lambda: [{"vin": "V1", "name": "Alpha"}, {"vin": "V2", "name": "Bravo"}, {"vin": "V3", "name": "Charlie"}])
     plans = app.ea_plans(None)
     assert [p["car"] for p in plans] == ["Bravo", "Alpha"] and plans[0]["days"] in (19, 20, 21) and plans[0]["free"] is True

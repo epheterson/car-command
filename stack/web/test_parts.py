@@ -55,7 +55,7 @@ def test_gauge_marks_the_limit_only_when_known():
     assert "limit" not in render("{{ parts.gauge(58, None) }}")
 
 
-def test_car_card_leads_with_state_and_greys_what_did_not_happen():
+def test_car_card_leads_with_state_and_says_nothing_of_what_did_not_happen():
     end = datetime(2026, 9, 30, 5, 25, tzinfo=timezone.utc)
     c = {
         "vin": "A",
@@ -73,7 +73,7 @@ def test_car_card_leads_with_state_and_greys_what_did_not_happen():
     html = render(
         "{{ parts.car_card(c, '/cc', {'A': 1}, u, today, ticks) }}", c=c, today={"drives": 0, "miles": 0.0, "kwh": 0.0}, ticks=[{"left": 0.0, "label": "10 PM"}, {"left": 100.0, "label": "now"}]
     )
-    assert ">Asleep<" in html and "43" in html and "no drives" in html and "no charge" in html and 'href="/cc/?vin=A"' in html
+    assert ">Asleep<" in html and "43" in html and "no drives" not in html and "no charge" not in html and 'href="/cc/?vin=A"' in html
     blank = dict(c, soc=None, range_mi=None, updated_age=None, place=None, ribbon=[])
     html = render("{{ parts.car_card(c, '', {}, u, today, []) }}", c=blank, today={})
     assert "None" not in html and "—" in html

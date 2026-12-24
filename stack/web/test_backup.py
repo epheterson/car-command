@@ -83,19 +83,18 @@ def test_a_check_that_cannot_run_fails_closed():
     assert "Fail closed" in text or "fail closed" in text
 
 
-def test_the_site_is_stopped_while_the_database_is_replaced():
-    """The recorder writing into a half-restored schema is worse than a minute of down."""
+def test_every_writer_is_stopped_while_the_database_is_replaced():
+    """The recorder or the connector writing into a half-restored schema is worse than a minute of down.
+    Both start again however the restore ends, and only if they were running."""
     text = RESTORE.read_text()
-    stop = text.index("stop web")
-    restore_at = text.index("--clean --if-exists")
-    start = text.index("up -d web")
-    assert stop < restore_at < start
+    assert "'web|cc'" in text
+    assert text.index("trap start_again EXIT") < text.index('" stop $running') < text.index("--clean --if-exists")
 
 
-def test_a_restore_does_not_ignore_errors():
+def test_a_restore_is_all_or_nothing():
     """pg_restore keeps going after a failed statement unless told not to, which leaves a
-    database that looks restored and is not."""
-    assert "--exit-on-error" in RESTORE.read_text()
+    database that looks restored and is not. One transaction stops at the first error and undoes the rest."""
+    assert "--single-transaction" in RESTORE.read_text()
 
 
 def test_neither_script_prints_a_password():

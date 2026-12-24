@@ -1,5 +1,6 @@
 {% extends "gate.html" %}
 {% block title %}Connect · Car Command{% endblock %}
+{% block head %}{% if confirm %}<meta name="csrf-token" content="{{ csrf }}"><meta name="cc-root" content="{{ root }}">{% endif %}{% endblock %}
 {% block body %}
 <h1>{{ client }} wants to read your cars</h1>
 <p class="muted small">Calls itself “{{ client }}” · opens {{ destination }}</p>
@@ -10,4 +11,7 @@
   <button type="submit" name="decision" value="allow" class="btn primary">Allow</button>
   <button type="submit" name="decision" value="cancel" class="btn">Cancel</button>
 </form>
+{% if confirm %}{% import "_confirm.html" as cf %}{{ cf.row(step, "Confirm it's you, then tap Allow.") }}
+{% if step.here %}<script src="{{ root }}/static/passkeys.js?v={{ js_v }}"></script>{% endif %}
+<script src="{{ root }}/static/confirm.js?v={{ js_v }}" defer></script>{% endif %}
 {% endblock %}

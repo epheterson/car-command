@@ -2,6 +2,7 @@
 {% import "_info.html" as i %}
 {% block title %}Charging · Car Command{% endblock %}
 {% block body %}
+{% set gas = 'gas' if u.dist == 'mi' and cur == '$' else 'petrol' %}
 {% set dq = ('&vin=' ~ car.vin) if q else '' %}
 <div class="pbar"><h1>Charging</h1><span class="pbar-ctx">{{ 'All cars' if car.garage else car.name }}</span><span class="sp"></span>
 <nav class="segmented" aria-label="Period">{% for d, lbl in [(90, "90 days"), (365, "Year"), (None, "All")] %}<a href="{{ root }}/charging{% if d %}?days={{ d }}{{ dq }}{% else %}{{ q }}{% endif %}"{% if days == d %} aria-current="page"{% endif %}>{{ lbl }}</a>{% endfor %}</nav></div>
@@ -34,7 +35,7 @@
    Saved figure resting on only some of its charges is marked, and says which and why. #}
 {% macro hours(h) %}{% if not h %}—{% elif h < 1 %}{{ (h * 60)|round|int }} min{% else %}{{ h|num(1 if h < 10 else 0) }} h{% endif %}{% endmacro %}
 {% macro saved_td(cell) %}{% set note = (cell.note if cell else none) if s.saved_ready else 'Worked out in the background; here in a few minutes' %}{% set v = cell.saved if cell and s.saved_ready else none %}
-<td class="r st-v{{ ' part' if v is not none and note }}"{% if note %} title="{{ note }}"{% elif v is not none and v < 0 %} title="{{ cur }}{{ v|abs|num }} more than petrol"{% endif %}>{% if v is not none %}{{ '−' if v < 0 }}{{ cur }}{{ v|abs|num }}{% elif note %}<span class="st-nil">—</span>{% endif %}</td>{% endmacro %}
+<td class="r st-v{{ ' part' if v is not none and note }}"{% if note %} title="{{ note }}"{% elif v is not none and v < 0 %} title="{{ cur }}{{ v|abs|num }} more than {{ gas }}"{% endif %}>{% if v is not none %}{{ '−' if v < 0 }}{{ cur }}{{ v|abs|num }}{% elif note %}<span class="st-nil">—</span>{% endif %}</td>{% endmacro %}
 {% macro site_row(name, dc, n, kwh, h, avg, cost, est, saving, cls="", tn=0, tk=0) %}<tr{% if cls %} class="{{ cls }}"{% endif %}>
   <td class="st-p"><span class="st-n">{{ name }}{% if dc %}<span class="badge kind">DC</span>{% endif %}</span><span class="st-s">{{ n|num }} charge{{ 's' if n != 1 }} · {{ ((kwh - tk) / n)|num(1) if n else '—' }} {{ u.energy }} each{% if tn %} · {{ tn|num }} top-up{{ 's' if tn != 1 }}{% endif %}{% if avg %} · {{ avg|duration }} a session{% endif %}</span></td>
   <td class="r st-o">{{ n|num }}</td>
@@ -47,7 +48,7 @@
 </tr>{% endmacro %}
 {% set head = s.places[:12] %}{% set tail = s.places[12:] %}
 <section class="group" id="where">
-  <h2 class="sec">Where {% call i.info('Saved') %}Against a petrol car covering the miles each place's charges added, at petrol's price where and when. A dotted figure rests on some of the charges; hover it for which.{% endcall %}</h2>
+  <h2 class="sec">Where {% call i.info('Saved') %}Against a {{ gas }} car covering the miles each place's charges added, at {{ gas }}'s price where and when. A dotted figure rests on some of the charges; hover it for which.{% endcall %}</h2>
   <table class="sites">
     <thead><tr><th>Place</th><th class="r st-o">Charges</th><th class="r">{{ u.energy }}</th><th class="r st-o">{{ u.energy }} each</th><th class="r st-o">Time</th><th class="r st-o" title="The average session">Session</th><th class="r">Cost</th><th class="r">Saved</th></tr></thead>
     <tbody>{% for p in head %}{{ site_row(p.where|places, p.dc, p.charges, p.kwh, p.hours, p.avg_time, p.cost, p.estimate, p.saving, tn=p.get('topups', 0), tk=p.get('topup_kwh', 0)) }}{% endfor %}

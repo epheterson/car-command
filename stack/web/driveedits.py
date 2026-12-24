@@ -187,6 +187,30 @@ def suspects(track: list[dict]) -> set[datetime]:
     return out
 
 
+def merged_extras(a: dict | None, b: dict | None) -> dict:
+    """What the source summed for two drives, as one. Self-driving miles add up from whichever
+    are known. Energy is given only when both are: one drive's kWh over two drives' miles would
+    read as far too efficient, and without it the figure is worked out from the battery."""
+    a, b = a or {}, b or {}
+    fsd = [v for v in (a.get("fsd_miles"), b.get("fsd_miles")) if v is not None]
+    kwh = [a.get("kwh"), b.get("kwh")]
+    return {"fsd_miles": sum(fsd) if fsd else None, "kwh": None if None in kwh else sum(kwh)}
+
+
+def split_share(a: dict, cut: dict) -> float:
+    """The first half's part of a drive cut in two: by miles, or by time without an odometer at both ends."""
+    lo, mid, hi = a.get("start_odometer"), cut.get("odometer"), a.get("destination_odometer")
+    if None not in (lo, mid, hi) and hi > lo:
+        share = (mid - lo) / (hi - lo)
+    else:
+        share = (cut["at"] - a["start_date"]) / (a["destination_date"] - a["start_date"])
+    return min(max(share, 0.0), 1.0)
+
+
+def shared_extras(a: dict, share: float) -> dict:
+    return {k: None if a.get(k) is None else a[k] * share for k in ("fsd_miles", "kwh")}
+
+
 def with_flagged(shown: list[dict], every: list[dict], flagged: set[datetime]) -> list[dict]:
     """The thinned table plus every row that was left out or looks wrong, in time order: a row
     that could be fixed must not be one of the rows skipped."""
@@ -214,6 +238,16 @@ def _one(conn, sql: str, args=()) -> dict | None:
 
 def _has(conn, table: str) -> bool:
     return bool(_all(conn, "SELECT to_regclass(%s) AS t", (table,))[0]["t"])
+
+
+def _extras(conn, vin: str, start: datetime) -> dict | None:
+    return _one(conn, "SELECT fsd_miles, kwh FROM cc_trip_extras WHERE vin = %s AND start_date = %s", (vin, start))
+
+
+def _set_extras(conn, vin: str, start: datetime, row: dict | None) -> None:
+    conn.execute("DELETE FROM cc_trip_extras WHERE vin = %s AND start_date = %s", (vin, start))
+    if row and any(v is not None for v in row.values()):
+        conn.execute("INSERT INTO cc_trip_extras (vin, start_date, fsd_miles, kwh) VALUES (%s, %s, %s, %s)", (vin, start, row["fsd_miles"], row["kwh"]))
 
 
 def lock(conn, vin: str) -> None:
@@ -292,6 +326,10 @@ def _apply(conn, e: dict) -> bool:
     if a is None or a["destination_date"] is None:
         return False
     before = {c: a[c] for c in END_COLS}
+    extras = _has(conn, "cc_trip_extras")
+    mine = _extras(conn, e["vin"], a["start_date"]) if extras else None
+    if extras:
+        before["extras"] = mine  # what the source summed for the first drive, for Undo
     a_start, b_start = a["start_date"], e["b_start"]
     if e["kind"] == "merge":
         b = _trip_at(conn, e["vin"], e["b_start"])
@@ -301,6 +339,8 @@ def _apply(conn, e: dict) -> bool:
         if not _set_end(conn, a["id"], end):
             return False
         made, span_end, b_start, made_ids = b["id"], b["destination_date"], b["start_date"], [a["id"]]
+        if extras:  # the second drive keeps its own row, unread while it is absorbed
+            _set_extras(conn, e["vin"], a["start_date"], merged_extras(mine, _extras(conn, e["vin"], b["start_date"])))
         carried = False
         if first and _tag(conn, a["id"]) is None and _tag(conn, b["id"]):  # the second drive's tag and note go on the merged one
             carried = _copy_tag(conn, b["id"], a["id"])
@@ -335,6 +375,10 @@ def _apply(conn, e: dict) -> bool:
         if first:  # the first half's hidden flag, tag and note are the second half's too
             _copy_tag(conn, a["id"], made)
             conn.execute("INSERT INTO cc_hidden (kind, ref_id) SELECT 'drive', %s WHERE EXISTS (SELECT 1 FROM cc_hidden WHERE kind = 'drive' AND ref_id = %s) ON CONFLICT DO NOTHING", (made, a["id"]))
+        if mine:  # each half gets its part; an estimate, but the two still add up to what the source said
+            share = split_share(a, {"at": cut, "odometer": d.get("odometer")})
+            _set_extras(conn, e["vin"], a["start_date"], shared_extras(mine, share))
+            _set_extras(conn, e["vin"], cut, shared_extras(mine, 1 - share))
         span_end, made_ids = before["destination_date"], [a["id"], made]
     changed = first or e.get("after") != _jsonable(end)
     conn.execute(
@@ -352,11 +396,15 @@ def _unapply(conn, e: dict, forget_now: bool = True) -> None:
     a = _trip_at(conn, e["vin"], e["a_start"])
     if a is not None and e["before"]:
         _set_end(conn, a["id"], _revived(e["before"]))
+        if "extras" in e["before"]:  # not on an edit made before extras were kept
+            _set_extras(conn, e["vin"], a["start_date"], e["before"]["extras"])
     ids, starts = [a["id"]] if a else [], [e["a_start"]]
     if e["kind"] == "split" and e["b_id"] is not None:
         conn.execute("DELETE FROM trips WHERE id = %s AND vin = %s AND start_date = %s", (e["b_id"], e["vin"], e["b_start"]))
         ids.append(e["b_id"])
         starts.append(e["b_start"])
+        if "extras" in (e["before"] or {}):
+            _set_extras(conn, e["vin"], e["b_start"], None)
     if forget_now:
         forget(conn, e["vin"], ids, starts)
     conn.execute("UPDATE cc_drive_edits SET applied = FALSE WHERE id = %s", (e["id"],))

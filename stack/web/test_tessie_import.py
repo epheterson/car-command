@@ -286,9 +286,9 @@ class Tessie:
         self.asked.append((path, p))
         lo, hi = p.get("from", 0), p.get("to", 2**40)
         if path.endswith("/drives"):
-            return {"results": [d for d in self.drives if lo <= d["started_at"] <= hi]}
+            return {"results": [d for d in self.drives if lo <= d["started_at"] <= hi][: p.get("limit")]}
         if path.endswith("/charges"):
-            return {"results": [c for c in self.charges if lo <= c["started_at"] <= hi]}
+            return {"results": [c for c in self.charges if lo <= c["started_at"] <= hi][: p.get("limit")]}
         if path.endswith("/states"):
             return {
                 "results": (
@@ -387,6 +387,20 @@ def test_a_dry_run_asks_and_counts_and_writes_nothing(writes):
     conn = Conn()
     got = run(conn, Tessie([drive((2026, 9, 3, 12, 0))]), dry_run=True)
     assert writes == [] and got["trips"] == 1 and not any(s.startswith("DELETE") for s, _ in conn.sql)
+
+
+def test_a_full_page_is_split_by_time_not_taken_for_the_whole_month(writes, monkeypatch):
+    monkeypatch.setattr(ti, "PAGE_LIMIT", 2)
+    api = Tessie([drive((2026, 9, d, 12, 0)) for d in (3, 8, 13, 18, 23)])
+    got = run(Conn(), api)
+    assert got["trips"] == 5
+
+
+def test_a_full_page_that_cannot_be_split_is_an_error_not_a_month(writes, monkeypatch):
+    monkeypatch.setattr(ti, "PAGE_LIMIT", 1)
+    api = Tessie([drive((2026, 9, 3, 12, 0)), drive((2026, 9, 3, 12, 0))])
+    with pytest.raises(ti.TessieError):
+        run(Conn(), api)
 
 
 def test_the_walk_back_stops_after_a_year_of_nothing(writes):

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 from datetime import datetime
 
@@ -30,7 +30,7 @@ import recentrange
 from cost import session_cost
 from places import distance_m, place_for
 from regions import region_of
-from samples import with_measured_power
+from samples import SAMPLE_HOLD, with_measured_power
 
 LOG = logging.getLogger(__name__)
 
@@ -128,6 +128,9 @@ ALTER TABLE cc_charge_facts ADD COLUMN IF NOT EXISTS full_level DOUBLE PRECISION
 ALTER TABLE cc_charge_facts ADD COLUMN IF NOT EXISTS odometer DOUBLE PRECISION;
 -- When the energy and cost were last worked out: a figure taken before the session ended is part of it.
 ALTER TABLE cc_charge_facts ADD COLUMN IF NOT EXISTS computed_at TIMESTAMPTZ;
+-- What the charger delivered, where it was measured (wall_kwh): the energy a price per kWh is
+-- charged on, kwh being what reached the battery. -1: not measured; NULL: not looked at yet.
+ALTER TABLE cc_charge_facts ADD COLUMN IF NOT EXISTS drawn_kwh DOUBLE PRECISION;
 -- The fees inside cost, kept apart so a charge's page can show them: a fee per session, the
 -- idle fee with the minutes it was for, the congestion fee. NULL: none known (the charge was
 -- priced before they were kept, or its price has none); the charging fee is what is left of cost.
@@ -529,7 +532,11 @@ def fill_vehicle_facts(conn, vin: str) -> float | None:
 
     This is the all-time figure, and the fallback for a car or a year that has not
     charged enough to measure its own. fill_vehicle_year_facts is the contemporaneous
-    one that pages prefer."""
+    one that pages prefer.
+
+    Also what a kWh at home has cost the car, which prices its drives and is kept whether
+    or not a rated mile can be measured: a car only the connector logs has no metered
+    charges to measure one from, and its drives are costed from the battery's fall."""
     row = conn.execute(
         f"""
         SELECT COUNT(*) AS n, SUM(c.real_charged) / NULLIF(SUM(re.range - rs.range), 0) AS k
@@ -537,9 +544,7 @@ def fill_vehicle_facts(conn, vin: str) -> float | None:
         (vin,),
     ).fetchone()
     n, k = tuple(row.values()) if isinstance(row, dict) else tuple(row)
-    k = _plausible(k)
-    if not n or k is None:
-        return None
+    k = _plausible(k) if n else None
     # what a kWh at home has actually cost this car, from the priced sessions (rather than a rate you type in)
     hr = conn.execute(
         """SELECT SUM(f.cost) / NULLIF(SUM(f.kwh), 0) AS rate, COALESCE(bool_or(f.cost_source = 'average'), FALSE) AS est
@@ -550,9 +555,10 @@ def fill_vehicle_facts(conn, vin: str) -> float | None:
     home_rate, estimated = tuple(hr.values()) if isinstance(hr, dict) else tuple(hr)
     conn.execute(
         """INSERT INTO cc_vehicle_facts (vin, kwh_per_rated_mi, charges_used, home_rate, home_rate_estimate, updated_at) VALUES (%s, %s, %s, %s, %s, now())
-                    ON CONFLICT (vin) DO UPDATE SET kwh_per_rated_mi = EXCLUDED.kwh_per_rated_mi, charges_used = EXCLUDED.charges_used,
+                    ON CONFLICT (vin) DO UPDATE SET kwh_per_rated_mi = COALESCE(EXCLUDED.kwh_per_rated_mi, cc_vehicle_facts.kwh_per_rated_mi),
+                    charges_used = COALESCE(EXCLUDED.charges_used, cc_vehicle_facts.charges_used),
                     home_rate = EXCLUDED.home_rate, home_rate_estimate = EXCLUDED.home_rate_estimate, updated_at = now()""",
-        (vin, k, int(n), float(home_rate) if home_rate is not None else None, bool(estimated)),
+        (vin, k, int(n) if k is not None else None, float(home_rate) if home_rate is not None else None, bool(estimated)),
     )
     return k
 
@@ -630,6 +636,12 @@ class Charge:
     idle_of: object = None  # () -> minutes from the charge finishing to the car leaving (fees.idle_minutes), None when unknown; asked only by a pricer with an idle price
     fee_rules: dict | None = None  # {"sc": rule, "dc": rule} from Settings (fees.rules)
     ea: dict | None = None  # the car's Electrify America plan (lucidrecords.plan_for): name, since, ends; None for a car without one
+    drawn: float | None = None  # kWh the charger delivered (wall_kwh), None when not measured
+
+    @property
+    def paid_kwh(self) -> float:
+        """The energy a price per kWh is charged on: the charger's where measured, else the battery's."""
+        return self.drawn or self.kwh
 
 
 @dataclass
@@ -644,6 +656,23 @@ class Priced:
     idle_fee: float | None = None
     idle_min: float | None = None
     congestion_fee: float | None = None
+
+
+# Charger-side over battery-side energy: under 1 the measurement missed part of the charge (or is one
+# phase of three), over this it is not a charging loss. A home wall box loses 5 to 15 percent, a
+# 120 V socket up to 30.
+DRAW_BAND = (1.0, 1.4)
+
+
+def wall_kwh(electrics: list[tuple], start: datetime, end: datetime, kwh: float) -> float | None:
+    """What the charger delivered between start and end, from its own volts times amps
+    (cc_charging_electrics rows: first, last, volts, amps). Not from charger_power, which most
+    sources give in whole kilowatts: 1.4 kW reads 1. None when there is no such measurement, or
+    it does not fit the energy that reached the battery (DRAW_BAND)."""
+    runs = with_measured_power([], electrics)
+    total = sum(kw * max(0.0, (min(b, end) - max(a, start)).total_seconds()) / 3600 for a, b, kw in runs)
+    lo, hi = DRAW_BAND
+    return total if kwh > 0 and kwh * lo <= total <= kwh * hi else None
 
 
 def price_billed(c: Charge) -> Priced | None:
@@ -676,12 +705,11 @@ def price_plan(c: Charge) -> Priced | None:
     priced = session_cost(c.profile, c.session["session_start_date"], c.session["session_end_date"], c.tz)
     if not priced:
         return None
-    # The car's meter is the total; the power profile only says when it was drawn. The
-    # same scale that corrects the cost corrects the split, so the periods still sum to
-    # the meter reading rather than to the integrated profile.
-    scale = (c.kwh / priced["total_kwh"]) if priced["total_kwh"] > 0 else 0.0
-    roles = {k: v * scale for k, v in priced["roles"].items()}
-    return Priced(priced["cost"] * scale, "plan", priced["plan"], roles=roles, split={k: v * scale for k, v in priced["kwh"].items()})
+    # The meters are the totals; the power profile only says when it was drawn. The split sums
+    # to the energy added; the cost is for what the charger delivered at the same hours.
+    per = (1 / priced["total_kwh"]) if priced["total_kwh"] > 0 else 0.0
+    roles = {k: v * c.kwh * per for k, v in priced["roles"].items()}
+    return Priced(priced["cost"] * c.paid_kwh * per, "plan", priced["plan"], roles=roles, split={k: v * c.kwh * per for k, v in priced["kwh"].items()})
 
 
 def price_place(c: Charge) -> Priced | None:
@@ -705,7 +733,7 @@ def price_place(c: Charge) -> Priced | None:
     idle = fees.idle_fee(idle_min, price.get("idle"), price.get("grace"))
     label = placeprice.label(price, c.place["name"]) + (f" + {price['idle']:.2f}/min idle" if price.get("idle") else "")
     return Priced(
-        placeprice.cost(price, c.kwh, minutes) + idle,
+        placeprice.cost(price, c.paid_kwh, minutes) + idle,
         "place",
         label,
         session_fee=price.get("fee"),
@@ -767,7 +795,7 @@ def price_average(c: Charge) -> Priced | None:
     if not c.home or c.kwh <= 0 or c.averages is None or not c.region:
         return None
     got = c.averages.price(c.region, "electricity", c.session["session_start_date"].astimezone(c.tz).strftime("%Y-%m"))
-    return Priced(c.kwh * got["value"], "average", f"{got['name']} average", rate_month=got["month"]) if got else None
+    return Priced(c.paid_kwh * got["value"], "average", f"{got['name']} average", rate_month=got["month"]) if got else None
 
 
 PRICERS = (price_hand, price_billed, price_place, price_ea, price_plan, price_dc, price_average)
@@ -789,6 +817,8 @@ def charge_facts(
     fee_rules=None,
     departure_of=None,
     ea_plan=None,
+    electrics=(),
+    drawn: dict | None = None,
 ) -> list[tuple]:
     """(session_id, kwh, cost, plan, at_home, off_peak, part_peak, peak, period_kwh,
     cost_source, region, rate_month, session_fee, idle_fee, idle_min, congestion_fee) per session, period_kwh as JSON text. Pure. A charge
@@ -804,11 +834,15 @@ def charge_facts(
     (the next drive's start); with neither, idle is unknown (None) and no idle fee is charged. Idle
     is worked out only for a charge priced by a rule with an idle price.
     `ea_plan` is the car's Electrify America plan (name, since, ends), or None.
+    `electrics` are the charger's (first, last, volts, amps) rows sorted by first_date; an AC
+    charge they measure is priced on what the charger delivered (wall_kwh), and `drawn` is
+    given that figure by session id.
 
     `powers` are (first, last, kW) intervals sorted by first_date; they never
     overlap each other (they are runs), so their last_dates are sorted too and
     the ones touching a session are found by bisect rather than a scan."""
     lasts = [b for _a, b, _kw in powers]
+    firsts = [e[0] for e in electrics]
     out = []
     unused = list(bills or ())
     for s in sessions:
@@ -830,6 +864,8 @@ def charge_facts(
         record = s.get("record_kwh")
         if not meter and not s.get("live_meter") and lucidfields.plausible_kwh(record, integrated):
             kwh = record
+        if not kwh and s.get("estimate_kwh"):
+            kwh = s["estimate_kwh"]  # nothing measured this charge; the page marks the figure as an estimate
         lat, lon = s.get("session_position_latitude"), s.get("session_position_longitude")
         hours = (end - start).total_seconds() / 3600
         profile = mine if integrated > 0 else ([(start, end, kwh / hours)] if hours > 0 and kwh > 0 else [])
@@ -841,7 +877,12 @@ def charge_facts(
         idle_of = lambda s=s, mine=mine, end=end: fees.idle_minutes(fees.charge_finished(mine, end), s.get("plug_disconnected_date") or (departure_of(s) if departure_of else None))  # noqa: E731
         if not s.get("network") and s.get("record_network"):
             s = {**s, "network": s["record_network"]}
-        c = Charge(s, kwh, bool(is_home(lat, lon)), region_of(lat, lon), profile, tz, dc_price, dc_per_min, averages, sc_price, sc_per_min, place, bill, idle_of, fee_rules, ea_plan)
+        wall = None
+        if (s.get("charging_type") or "").upper() == "AC":
+            wall = wall_kwh(electrics[bisect_left(firsts, start - SAMPLE_HOLD) : bisect_right(firsts, end)], start, end, kwh)
+        if drawn is not None and wall:
+            drawn[s["id"]] = wall
+        c = Charge(s, kwh, bool(is_home(lat, lon)), region_of(lat, lon), profile, tz, dc_price, dc_per_min, averages, sc_price, sc_per_min, place, bill, idle_of, fee_rules, ea_plan, wall)
         p = next((p for p in (pricer(c) for pricer in PRICERS) if p), None)
         if p is None:
             out.append((s["id"], kwh, None, None, c.home, None, None, None, None, "none", c.region or "", None, None, None, None, None))
@@ -876,7 +917,9 @@ def charge_facts(
 # unknown now has it (the car has left).
 REPRICE = (
     "(COALESCE(cc_charge_facts.kwh, 0) = 0 OR cc_charge_facts.cost IS NULL OR (EXCLUDED.kwh > cc_charge_facts.kwh + 0.05 AND COALESCE(cc_charge_facts.cost_source, 'plan') NOT IN ('hand', 'billed')) "
-    "OR (cc_charge_facts.idle_min IS NULL AND EXCLUDED.idle_min IS NOT NULL AND cc_charge_facts.cost_source IN ('dc', 'place')))"
+    "OR (cc_charge_facts.idle_min IS NULL AND EXCLUDED.idle_min IS NOT NULL AND cc_charge_facts.cost_source IN ('dc', 'place')) "
+    # priced before the charger's side was looked at, and it turns out to have been measured
+    "OR (cc_charge_facts.drawn_kwh IS NULL AND EXCLUDED.drawn_kwh > 0 AND EXCLUDED.cost IS NOT NULL AND cc_charge_facts.cost_source IN ('plan', 'average', 'place')))"
 )
 
 
@@ -907,8 +950,11 @@ def fill_charge_facts(
     sessions = conn.execute(
         """
         SELECT c.id, c.session_start_date, c.session_end_date, c.session_position_latitude, c.session_position_longitude,
-               c.real_charged, c.charging_type::text AS charging_type, c.real_cost, c.plug_disconnected_date, x.network, m.kwh AS live_meter, rec.kwh AS record_kwh, rec.network AS record_network
+               c.real_charged, c.charging_type::text AS charging_type, c.real_cost, c.plug_disconnected_date, x.network, m.kwh AS live_meter, rec.kwh AS record_kwh, rec.network AS record_network,
+               est.kwh AS estimate_kwh
         FROM charging_sessions c LEFT JOIN cc_charge_facts f ON f.session_id = c.id
+        -- a charge made from the recorder's readings: nothing measured it (chargestart.py)
+        LEFT JOIN cc_charge_estimates est ON est.session_id = c.id
         LEFT JOIN cc_charge_extras x ON x.vin = c.vin AND x.start_date = c.session_start_date
         -- Lucid's own record of the charge (lucidrecords.py), by car and start time
         LEFT JOIN LATERAL (SELECT l.kwh, l.network FROM cc_lucid_charges l WHERE l.vin = c.vin AND l.started_at BETWEEN c.session_start_date - interval '10 minutes' AND c.session_start_date + interval '10 minutes'
@@ -939,7 +985,7 @@ def fill_charge_facts(
           -- (billed.sessions_for), and the clause for cleared prices below takes them.
           AND (f.session_id IS NULL OR (f.at_home AND f.cost IS NOT NULL AND f.off_peak_kwh IS NULL AND f.plan IS DISTINCT FROM 'entered by hand'
                                         AND COALESCE(f.cost_source, 'plan') NOT IN ('average', 'place', 'billed'))
-               OR (COALESCE(f.kwh, 0) = 0 AND (COALESCE(c.real_charged, m.kwh) > 0 OR c.session_end_date > now() - interval '2 days'))
+               OR (COALESCE(f.kwh, 0) = 0 AND (COALESCE(c.real_charged, m.kwh, est.kwh) > 0 OR c.session_end_date > now() - interval '2 days'))
                -- a meter that kept counting after the facts were taken: a streamed session
                -- is first read minutes in (one 24 to 78 charge stored 0.1 of its 36 kWh);
                -- converges, as the stored figure becomes the meter's
@@ -954,6 +1000,9 @@ def fill_charge_facts(
                -- a rule-priced charge whose idle time was unknown (the car had not left), looked at
                -- again each tick for two days after it ended; no percent signs: POSITION, not LIKE
                OR (f.idle_min IS NULL AND f.cost_source IN ('dc', 'place') AND POSITION('/min idle' IN f.plan) > 0 AND c.session_end_date > now() - interval '3 days')
+               -- an AC charge priced by a rule before the charger's own volts and amps were
+               -- looked at; converges, as looking stores the figure or -1
+               OR (f.drawn_kwh IS NULL AND f.cost_source IN ('plan', 'average', 'place') AND c.charging_type::text = 'AC')
                -- a charge whose price was cleared to be worked out again (its place's price
                -- changed, or a bill arrived for it); converges, as looking stores 'none'
                OR (f.cost IS NULL AND f.cost_source IS NULL AND COALESCE(f.kwh, 0) > 0))
@@ -980,6 +1029,7 @@ def fill_charge_facts(
                         "live_meter",
                         "record_kwh",
                         "record_network",
+                        "estimate_kwh",
                     ),
                     s,
                 )
@@ -993,7 +1043,8 @@ def fill_charge_facts(
     rows = conn.execute("SELECT first_date, last_date, power FROM charging_powers WHERE vin = %s AND last_date >= %s AND first_date <= %s ORDER BY first_date", (vin, lo, hi)).fetchall()
     powers = [tuple(r.values()) if isinstance(r, dict) else tuple(r) for r in rows]
     el = conn.execute("SELECT first_date, last_date, volts, amps FROM cc_charging_electrics WHERE vin = %s AND last_date >= %s AND first_date <= %s ORDER BY first_date", (vin, lo, hi)).fetchall()
-    powers = with_measured_power(powers, [tuple(r.values()) if isinstance(r, dict) else tuple(r) for r in el])
+    electrics = [tuple(r.values()) if isinstance(r, dict) else tuple(r) for r in el]
+    powers = with_measured_power(powers, electrics)
     bills = billed.bills_between(conn, vin, lo, max(s["session_start_date"] for s in sessions))
 
     # When the car left, for a charge with an idle price and no recorded unplugging: the start of the next drive.
@@ -1003,6 +1054,7 @@ def fill_charge_facts(
         ).fetchone()
         return (row["d"] if isinstance(row, dict) else row[0]) if row else None
 
+    drawn: dict = {}
     facts = charge_facts(
         sessions,
         powers,
@@ -1018,14 +1070,17 @@ def fill_charge_facts(
         fee_rules=fee_rules,
         departure_of=departure_of,
         ea_plan=lucidrecords.plan_for(conn, vin),
+        electrics=electrics,
+        drawn=drawn,
     )
+    facts = [(*f, drawn.get(f[0], -1.0)) for f in facts]
     with conn.cursor() as cur:
         cur.executemany(
-            f"""INSERT INTO cc_charge_facts (session_id, kwh, cost, plan, at_home, off_peak_kwh, part_peak_kwh, peak_kwh, period_kwh, cost_source, region, rate_month, session_fee, idle_fee, idle_min, congestion_fee, computed_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, now())
+            f"""INSERT INTO cc_charge_facts (session_id, kwh, cost, plan, at_home, off_peak_kwh, part_peak_kwh, peak_kwh, period_kwh, cost_source, region, rate_month, session_fee, idle_fee, idle_min, congestion_fee, computed_at, drawn_kwh)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, now(), %s)
                ON CONFLICT (session_id) DO UPDATE SET off_peak_kwh = EXCLUDED.off_peak_kwh, computed_at = now(),
                    part_peak_kwh = EXCLUDED.part_peak_kwh, peak_kwh = EXCLUDED.peak_kwh, period_kwh = EXCLUDED.period_kwh,
-                   region = EXCLUDED.region, at_home = EXCLUDED.at_home,
+                   region = EXCLUDED.region, at_home = EXCLUDED.at_home, drawn_kwh = EXCLUDED.drawn_kwh,
                    -- Energy and cost too, over the zero or where the new figure is
                    -- larger: a stored figure was taken from as much of the charge as had
                    -- been seen, so a bigger one saw more of it. A price typed in or
@@ -1039,7 +1094,7 @@ def fill_charge_facts(
                    idle_fee = CASE WHEN {REPRICE} THEN EXCLUDED.idle_fee ELSE cc_charge_facts.idle_fee END,
                    idle_min = CASE WHEN {REPRICE} THEN EXCLUDED.idle_min ELSE cc_charge_facts.idle_min END,
                    congestion_fee = CASE WHEN {REPRICE} THEN EXCLUDED.congestion_fee ELSE cc_charge_facts.congestion_fee END
-               WHERE cc_charge_facts.off_peak_kwh IS NULL OR COALESCE(cc_charge_facts.kwh, 0) = 0 OR EXCLUDED.kwh > cc_charge_facts.kwh + 0.05
+               WHERE cc_charge_facts.drawn_kwh IS NULL OR cc_charge_facts.off_peak_kwh IS NULL OR COALESCE(cc_charge_facts.kwh, 0) = 0 OR EXCLUDED.kwh > cc_charge_facts.kwh + 0.05
                      OR (cc_charge_facts.cost IS NULL AND (EXCLUDED.cost IS NOT NULL OR cc_charge_facts.cost_source IS NULL))
                      OR (cc_charge_facts.idle_min IS NULL AND EXCLUDED.idle_min IS NOT NULL AND cc_charge_facts.cost_source IN ('dc', 'place'))""",
             facts,

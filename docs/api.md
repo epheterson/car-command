@@ -65,6 +65,8 @@ Car endpoints take `?vin=` for one car or `?vin=all` for the garage; without it,
 | `GET /api/now` | the car's state now: battery, range, position, what it is doing; a list for `?vin=all` |
 | `GET /api/drives` | the 50 most recent drives, newest first; `?since=YYYY-MM-DD&until=YYYY-MM-DD` (local days, `until` excluded, either optional) lists that range instead, up to 5,000 |
 | `GET /api/charges` | the 50 most recent charges, newest first (the same `since` and `until` as drives), with cost and its source (`cost_source`); a home charge whose energy has been split adds `src_status` (`ok`), `src_solar_kwh`, `src_battery_kwh`, `src_grid_kwh`, `src_sun_frac` (the share of the Powerwall's part that was solar), `src_grid_cost`, `src_battery_cost` and `src_approx` |
+| `GET /api/places` | every place by `id` and `name`, no coordinates; a one-car token (with `?vin=`) gets only the places its car has been |
+| `GET /api/places/{id}/visits` | `{place_id, name, visits}`: each visit newest first as `{arrive, leave, cars}` in local ISO time, `leave` null while a car is still there; cars that came together or re-parked count as one visit; `?vin=` for one car |
 | `GET /api/stream` | server-sent events: a `now` event per car when its state changes (see Live stream) |
 | `GET /api/energy` | the house's Powerwall now and its kWh today (see Energy) |
 | `GET /api/energy/hours?since=YYYY-MM-DD&until=YYYY-MM-DD` | the house's kWh per clock hour for those local days, `until` defaulting to tomorrow, at most 400 days (see Energy) |
@@ -188,6 +190,7 @@ Every tool call leaves a row (tool, token, time; never the arguments), and Setti
 | `battery_health` | range at 100 % now, first and best, and the loss in miles and per cent |
 | `records` | the period's records, each with the drive or charge that set it |
 | `top_routes`, `top_places` | the most-driven routes and most-visited places (`span` = all, year or 90d) |
+| `place_visits` | every visit to one place by name (a unique part will do): arrive, leave and cars, newest first |
 | `software_versions` | versions run, when each arrived, days kept, range at 100 % on it, and how often updates come |
 
 `period` is `today`, `yesterday`, `this_week`, `last_week`, `this_month`, `last_month`, `this_year`, `last_year`, `last_7_days`, `last_30_days`, `last_90_days`, `last_12_months`, `all`, a month (`2026-03`) or a year (`2025`). `since` and `until` take `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`; a bare `until` date includes that day. Lists page with `offset`: an answer holds `next_offset` while there is more. A car's position at a past moment is the `to` of the newest drive before it: `list_drives` with `until` set and `limit` 1.

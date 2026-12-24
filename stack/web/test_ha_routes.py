@@ -278,7 +278,7 @@ def test_a_streamed_car_coming_home_is_watched_from_the_departure_loop(bare, ha,
     assert calls == [("V2", "Bravo", True)] and not opened and not sent, "the other car once, kept under its name; the opener's car is the recorder's"
 
 
-def depart(bare, monkeypatch, answer, door_after="open", status=("Sleeping", "Ready"), moves=True):  # noqa: F811
+def depart(bare, monkeypatch, answer, door_after="open", status=("Sleeping", "Ready"), moves=True, shuts=False):  # noqa: F811
     """The garage's car leaving: the door read closed then open, the departure tick, and the
     driveway watch answering at once, in line, then the car reporting Driving (`moves`) or staying parked."""
     import garageclose
@@ -291,7 +291,14 @@ def depart(bare, monkeypatch, answer, door_after="open", status=("Sleeping", "Re
     door, car, closed, calls, clock = {"s": "closed"}, {"status": status[0]}, [], [], {"t": T0}
     monkeypatch.setattr(bare, "garage_now", lambda: clock["t"])
     monkeypatch.setattr(garagedoor, "READER", type("R", (), {"read": lambda self: {"state": door["s"], "open": door["s"] != "closed", "since": None}, "at": 0})())
-    monkeypatch.setattr(garagedoor, "close_cover", lambda entity=None: closed.append(1))
+    monkeypatch.setattr(bare, "CLOSE_SENT", {})
+
+    def close_cover(entity=None):
+        closed.append(1)
+        if shuts:
+            door["s"] = "closed"
+
+    monkeypatch.setattr(garagedoor, "close_cover", close_cover)
     monkeypatch.setattr(bare, "shared_states", lambda vin, hide, share=False: {"V1": {"name": "Alpha", "status": car["status"], "at_home": True, "speed_mph": car.get("speed", 0)}})
 
     class Now:
@@ -327,7 +334,7 @@ def test_the_car_going_out_closes_the_door_behind_it_and_watch_only_notes_it(bar
     bare.state_set(bare.GARAGE_OPEN_KEY, json.dumps({"mode": "open", "vin": "V1"}))
     assert client.post("/settings/alerts/ha/close", data=form(bare, {"mode": "watch"})).status_code == 303
     closed, calls = depart(bare, monkeypatch, {"seen": True, "leaving": True, "people": 0, "frames": 900})
-    assert calls[0][1] == {"seconds": 600.0, "car": "Alpha", "leaving": True} and not closed
+    assert calls[0][1] == {"seconds": 600.0, "car": "Alpha", "leaving": True, "kind": False} and not closed
     log = bare.garage_log()
     assert log[0]["kind"] == "departure" and log[0]["closed_s"] == 295 and log[0]["did"] == "would close the door"
     assert next(e for e in log if e["kind"] == "close")["did"] == "would close the door"
@@ -336,6 +343,48 @@ def test_the_car_going_out_closes_the_door_behind_it_and_watch_only_notes_it(bar
     assert closed == [1] and ("garage_open", "Closing the garage behind Alpha.") in sent
     page = client.get("/settings/alerts").text
     assert '<option value="close" selected>Close</option>' in page and "closed the door" in page and "Comings and goings" in page
+
+
+def test_a_close_the_door_does_not_obey_is_said_once_and_one_it_obeys_is_not(bare, ha, monkeypatch):  # noqa: F811
+    """11-25 11:11: the opener timed out, Home Assistant read "closing" for 19 minutes and nobody knew."""
+    _, sent = setup_opener(bare, monkeypatch)
+    bare.state_set(bare.GARAGE_OPEN_KEY, json.dumps({"mode": "open", "vin": "V1"}))
+    bare.state_set(bare.GARAGE_CLOSE_KEY, json.dumps({"mode": "close"}))
+    closed, _ = depart(bare, monkeypatch, {"seen": True, "leaving": True, "people": 0})
+    assert closed == [1] and [t for k, t in sent if "did not close" in t] == ["The garage did not close behind Alpha: it reads open."]
+    assert any(e["kind"] == "close" and e["did"].startswith("did not close") for e in bare.garage_log())
+    sent.clear()
+    closed, _ = depart(bare, monkeypatch, {"seen": True, "leaving": True, "people": 0}, shuts=True)
+    assert closed == [1] and not [t for k, t in sent if "did not close" in t] and not bare.CLOSE_SENT
+
+
+def test_a_close_not_looked_at_for_long_is_dropped_unsaid(bare, monkeypatch):  # noqa: F811
+    from datetime import timedelta
+
+    sent = []
+    monkeypatch.setattr(bare.recorder, "notify", lambda text, kind=None, vin=None, **kw: sent.append(text))
+    now = bare.garage_now()
+    for ago, want in ((60, 1), (3600, 0)):
+        sent.clear()
+        monkeypatch.setattr(bare, "CLOSE_SENT", {"at": now - timedelta(seconds=ago), "vin": "V1", "name": "Alpha"})
+        bare.garage_check_close({"state": "open"}, now)
+        assert len(sent) == want and not bare.CLOSE_SENT, ago
+
+
+def test_a_door_stuck_closing_is_closed_and_one_just_closing_is_left_to_finish(bare, ha, monkeypatch):  # noqa: F811
+    from datetime import timedelta
+
+    setup_opener(bare, monkeypatch)
+    bare.state_set(bare.GARAGE_CLOSE_KEY, json.dumps({"mode": "close"}))
+    monkeypatch.setattr(bare, "CLOSE_SENT", {})
+    closed = []
+    monkeypatch.setattr(garagedoor, "close_cover", lambda entity=None: closed.append(1))
+    now = bare.garage_now()
+    for ago, want in ((20, []), (19 * 60, [1])):
+        door = {"state": "closing", "last_changed": (now - timedelta(seconds=ago)).isoformat()}
+        monkeypatch.setattr(garagedoor, "READER", garagedoor.Reader(get=lambda d=door: d))
+        bare.garage_close("V1", "Alpha", 0, now)
+        assert closed == want, ago
 
 
 def test_someone_in_the_driveway_or_a_camera_that_saw_nothing_closes_nothing(bare, ha, monkeypatch):  # noqa: F811
@@ -374,14 +423,16 @@ def test_something_that_is_not_home_assistant_is_said_too(bare, ha, client, monk
     assert "answered 404" in parse_qs(urlparse(r.headers["location"]).query)["ha_error"][0]
 
 
-def test_a_vehicle_out_while_the_car_stays_parked_still_closes_and_says_a_car(bare, ha, monkeypatch):  # noqa: F811
+def test_a_vehicle_out_while_the_car_stays_parked_leaves_the_door_open_and_logs_another_car(bare, ha, monkeypatch):  # noqa: F811
     setup_opener(bare, monkeypatch)
     bare.state_set(bare.GARAGE_OPEN_KEY, json.dumps({"mode": "open", "vin": "V1"}))
     bare.state_set(bare.GARAGE_CLOSE_KEY, json.dumps({"mode": "close"}))
-    sent = []
+    sent, notes = [], []
     monkeypatch.setattr(bare.recorder, "notify", lambda text, *a, **k: sent.append(text))
+    monkeypatch.setattr(bare, "garage_note", notes.append)
     closed, _ = depart(bare, monkeypatch, {"seen": True, "leaving": True, "people": 0}, moves=False, status=("Sleeping", "Sleeping"))
-    assert closed and any(t == "Closing the garage behind a car." for t in sent), sent
+    assert not closed and not any("Closing" in t for t in sent), sent
+    assert any(n["kind"] == "another" and "not Alpha" in n["did"] for n in notes), notes
 
 
 def test_a_sighting_wakes_the_departure_tick_at_once(bare, monkeypatch):  # noqa: F811
@@ -397,6 +448,25 @@ def test_a_sighting_wakes_the_departure_tick_at_once(bare, monkeypatch):  # noqa
     answer = {"seen": True, "leaving": True, "people": 0}
     bare.garage_watch_leaving("V1", "Alpha", 60, post=lambda url, json=None, timeout=None: type("A", (), {"json": lambda self: answer})())
     assert bare.DEPARTURE_NOW.is_set() and bare.DEPARTURE.pending  # the close is decided now, not up to five seconds on
+    bare.DEPARTURE_NOW.clear()
+
+
+def test_a_gravity_asks_the_camera_for_its_kind_and_the_sighting_carries_it(bare, monkeypatch):  # noqa: F811
+    import garageclose
+
+    monkeypatch.setattr(bare, "DEPARTURE", garageclose.Departure(door="open"))
+    monkeypatch.setattr(bare, "DRIVEWAY_URL", "http://driveway:8090")
+    notes, sent = [], []
+    monkeypatch.setattr(bare, "garage_note", notes.append)
+    answer = {"seen": True, "leaving": True, "people": 0, "kind": 0.97}
+
+    def post(url, json=None, timeout=None):
+        sent.append(json)
+        return type("A", (), {"json": lambda self: answer})()
+
+    assert bare.watch_kind({"model": "Lucid Gravity"}) and not bare.watch_kind({"model": "Tesla Model Y"}) and not bare.watch_kind({})
+    bare.garage_watch_leaving("V1", "Alpha", 60, post=post, kind=True)
+    assert sent[0]["kind"] is True and bare.DEPARTURE.kind == 0.97 and notes[0]["like"] == 0.97
     bare.DEPARTURE_NOW.clear()
 
 

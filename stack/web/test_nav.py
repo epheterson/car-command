@@ -65,16 +65,13 @@ def test_the_shell_draws_settings_pages_where_timeline_draws_its_pages():
     assert "nav_settings[3]" in base, "the sidebar indents Settings' pages and the phone bar lists them"
 
 
-def test_phone_sub_page_pills_show_there_are_more_and_bring_the_current_one_into_view():
-    """Stats has six pills; at 390 px the last two sat past the edge with only a clipped "S" as a cue."""
+def test_phone_sub_page_pills_wrap_so_every_page_is_on_screen():
+    """Stats has six pills; at 390 px Software and Service sat past the edge of a sideways strip."""
     from pathlib import Path
 
-    here = Path(__file__).parent
-    js, css = (here / "static" / "shell.js").read_text(), (here / "static" / "style.css").read_text()
-    block = js[js.index('document.querySelector(".subpages")') :]
-    assert "nav.scrollLeft = on.offsetLeft" in block and "scrollIntoView" not in block, "scrolls the strip only, never the page"
-    assert 'toggle("more-l"' in block and 'toggle("more-r"' in block
-    assert ".subpages.more-r {" in css and ".subpages.more-l {" in css and ".subpages.more-l.more-r {" in css
+    css = (Path(__file__).parent / "static" / "style.css").read_text()
+    rule = css.split("  .subpages { display:flex;")[1].split("}")[0]
+    assert "flex-wrap:wrap" in rule and "overflow" not in rule
 
 
 def test_phone_tabs_follow_the_owner_and_fall_back_to_the_default():

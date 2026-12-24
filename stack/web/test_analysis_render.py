@@ -99,6 +99,10 @@ def test_the_lifetime_report_leads_with_the_loss_and_draws_the_chart(env):  # no
     assert 'class="lw on"' not in sec.split("lw-start")[0] and 'class="lw lw-start on"' in sec
     assert 'id="life-V1"' in sec and '"xkind": "dist"' in sec and '"line": true' in sec and '"rug": [[' in sec and ">Date</a>" in sec and "Updates</a>" not in sec
     assert "How the lifetime range is worked out" in sec and "Range at 100%, 90 days" not in html
+    young = lifetime.report(rs[:8])
+    html = env.get_template("battery.html").render(**context(), blocks=[dict(block, life=dict(young, chart={}, by="odo", loss="best", start=None))], view={})
+    sec = html[html.index('id="lifetime"') :]
+    assert "Lost since" not in html and 'id="life-V1"' not in html and "From " in sec and "8 of 20 charges" in sec
 
 
 def test_the_software_rows_carry_range_temperature_and_a_year_of_bars(env):  # noqa: F811 - the fixture

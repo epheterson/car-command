@@ -40,7 +40,10 @@ fi
 git init -q -b main
 git add -A
 # The secrets test, on the tree that will be public; it reads git's file list, so after the add.
-( cd stack/web && python3 -m pytest -q -p no:cacheprovider -W ignore test_no_secrets.py 2>/dev/null | tail -1 | grep -q " passed" ) || { echo "the secrets test failed on the snapshot; not committing" >&2; exit 1; }
+# The repo's own venv when there is one: a bare python3 may have no pytest, which read as a failure.
+PY="$HERE/.venv/bin/python"; [ -x "$PY" ] || PY=python3
+out=$(cd stack/web && "$PY" -m pytest -q -p no:cacheprovider -W ignore test_no_secrets.py 2>&1 | tail -5)
+echo "$out" | tail -1 | grep -q " passed" || { echo "the secrets test failed on the snapshot; not committing:" >&2; echo "$out" >&2; exit 1; }
 git -c user.name="Eric Pheterson" -c user.email="151483+epheterson@users.noreply.github.com" commit -q -m "Car Command $VERSION
 
 Every drive, every charge, every car. On your own server."

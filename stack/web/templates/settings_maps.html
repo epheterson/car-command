@@ -10,7 +10,9 @@
 <section class="group">
   <h2 class="sec">Local maps</h2>
   <div class="group-b">
-    {% if not status %}
+    {% if not status and one_container %}
+    <div class="set-row"><span class="set-l">Local maps<span class="set-s">The add-on needs the Docker Compose install</span></span><span class="set-v">Not available</span></div>
+    {% elif not status %}
     <div class="set-row"><span class="set-l">Local maps {% call info("Turning on local maps") %}Run <code>docker compose --profile maps up -d maps</code> on the host and set <code>MAPS_URL=http://maps:8090</code> in .env, then restart the site.{% endcall %}<span class="set-s"><code>docker compose --profile maps up -d maps</code></span></span><span class="set-v">Not running</span></div>
     {% elif status.building == "failed" %}
     <div class="set-row"><span class="set-l">Local maps<span class="set-s">{{ waiting or 'Version ' ~ status.version }}</span></span><div class="set-c"><span class="sstate"><span class="sdot bad" aria-hidden="true"></span>Build failed</span>{% if status.error %}{% call info("What failed") %}{{ status.error }}{% endcall %}{% endif %}<button type="submit" class="btn sm" form="maps-retry">Try again</button></div></div>

@@ -15,12 +15,15 @@ answer from a queue and nothing here touches the network on its own.
 
 from __future__ import annotations
 
+import logging
 import ssl
 import time
 from dataclasses import dataclass
 from urllib.parse import quote
 
 import fleet_usage
+
+LOG = logging.getLogger("carcommand.tesla_cmd")
 
 WAKE_S = 45  # how long a sleeping car is given to come online
 WAKE_POLL_S = 3
@@ -291,6 +294,9 @@ class Proxy:
         if isinstance(r, dict) and r.get("result") is False:
             reason = str(r.get("reason") or "").strip().lower()
             if reason in ALREADY or removing:  # removing what is not there is done
+                if removing and reason not in ALREADY:
+                    # every refusal of a remove_* is taken as "not there" until a real car shows Tesla's wording for it (#2)
+                    LOG.warning("%s refused, taken as done: %r", name, reason[:80])
                 return Result(True, "It already was.", woke)
             return Result(False, REASONS.get(reason, "The car said no" + (f" ({reason[:60]})." if reason else ".")), woke)
         if not isinstance(r, dict):

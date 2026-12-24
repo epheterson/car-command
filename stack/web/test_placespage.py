@@ -34,3 +34,27 @@ def test_points_are_capped_and_rounded():
 def test_a_short_stop_keeps_its_minutes():
     s = stays([("V1", 40.0, -74.0, at(1, 8), at(1, 8).replace(minute=5)) for _ in range(3)], P, TZ)
     assert s[1]["median"] == timedelta(minutes=5), "a five-minute stop is not '0 h'"
+
+
+def test_visits_join_a_reparked_car_and_two_cars_arriving_together():
+    from placespage import visit_list
+
+    arr = [
+        ("V1", 40.0, -74.0, at(1, 13), at(1, 13).replace(minute=58)),  # re-parked across the lot
+        ("V1", 40.0, -74.0, at(1, 14), at(1, 15)),
+        ("V2", 40.0, -74.0, at(1, 13).replace(minute=2), at(1, 15).replace(minute=5)),
+        ("V1", 40.0, -74.0, at(8, 13), at(8, 14)),
+        ("V1", 41.0, -75.0, at(9, 13), at(9, 14)),  # the other place
+    ]
+    v = visit_list(arr, P[0], P, TZ)
+    assert [x["arrive"][:16] for x in v] == ["2026-09-08T13:00", "2026-09-01T13:00"], "newest first, one per outing"
+    assert v[1]["leave"][:16] == "2026-09-01T15:05" and v[1]["cars"] == ["V1", "V2"]
+    assert [x["cars"] for x in visit_list(arr, P[0], P, TZ, vin="V2")] == [["V2"]], "one car's visits"
+
+
+def test_a_car_still_there_has_no_leave_and_cannot_swallow_later_visits():
+    from placespage import visit_list
+
+    arr = [("V2", 40.0, -74.0, at(1, 8), None), ("V1", 40.0, -74.0, at(5, 8), at(5, 9)), ("V1", 40.0, -74.0, at(6, 8), None)]
+    v = visit_list(arr, P[0], P, TZ)
+    assert len(v) == 3 and v[0]["leave"] is None and v[1]["leave"] is not None and v[2]["leave"] is None

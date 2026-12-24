@@ -248,6 +248,12 @@ def test_detail_templates_render_with_plausible_rows():
         **base, session=dict(session, session_end_date=None, duration=None, cost=None, by_hand=True), stats={"kwh": None}, chart=cchart, hidden=False, samples=[], every=1, readings=0
     )
     assert "still charging" in html and "/remove" in html
+    unpriced = env.get_template("charge.html").render(
+        **base, session=dict(session, cost=None, charging_type="DC", at_home=False), stats=cstats, chart=cchart, hidden=False, samples=[], every=1, readings=0
+    )
+    assert '/settings/money#dc_price">no price · add price</a>' in unpriced, "a fast charge with no price leads to the field that sets one"
+    html = env.get_template("charge.html").render(**base, session=dict(session, by_hand=False, kwh_estimated=True), stats=cstats, chart=cchart, hidden=False, samples=[], every=1, readings=0)
+    assert "≈47.0" in html and "nothing measured this charge" in html, "a charge made from readings says its energy is an estimate"
     html = env.get_template("charge.html").render(
         **base,
         session=dict(session, cost=19.95, cost_source="billed", rate_plan="Billed by Tesla, Springfield, IL", cost_parts={}, by_hand=False),
@@ -364,7 +370,7 @@ def test_detail_templates_render_with_plausible_rows():
     assert 'id="ptitle"' in html and html.index('id="ptitle"') < html.index("<h1>Stats</h1>") < html.index(
         'document.getElementById("ptitle")'
     ), "the bar's title, then the h1 it is taken from, then the script"
-    assert 'class="tiles' in html and "vs Aug" in html and 'class="mbars"' in html and 'class="cmp"' in html and "12-month average" in html and 'id="odo"' in html
+    assert 'class="tiles' in html and "vs Aug" in html and 'class="mbars"' in html and 'class="cmp"' not in html and "12-month average" in html and 'id="odo"' in html
     assert "61.2" in html and "$12.00" in html and "343" in html and "40–50" in html and "450" in html, "the window table and the efficiency bins stay"
     stats_ctx["period"] = "year"  # the window's own tiles: a year, all time or two dates
     html = env.get_template("stats.html").render(**base, **dict(stats_ctx, rate_plan=None))
@@ -381,6 +387,8 @@ def test_detail_templates_render_with_plausible_rows():
     assert "Illinois average (US EIA, average residential electricity price), Jul 2026 figures" in html and "take the newest figure" in html
     assert "≈$6" in html and "saved vs a 30 mpg car" in html and "Midwest (PADD 2) average (US EIA, regular gasoline retail price), Sep 2026" in html
     assert "2 charges left out (2 with no price)" in html
+    html = env.get_template("stats.html").render(**base, **dict(stats_ctx, rate_plan=None, rows=est_rows, totals=dict(totals, avg_cost=12.0), estimate=estimate, petrol=dict(petrol, saved=-5.5)))
+    assert "≈$6" in html and "more vs a 30 mpg car" in html, "the word says which way: no minus as well"
     # No plan and no average: no bare $0 dressed as a real figure.
     bare = dict(rows[0], cost=0.0, priced=0, cost_per_mi=None)
     html = env.get_template("stats.html").render(
@@ -391,7 +399,7 @@ def test_detail_templates_render_with_plausible_rows():
         stats_ctx, period="month", rate_plan=None, rows=[bare], totals=dict(totals, cost=0.0, priced=0), cmp=scompare(by_month([dict(bare, period=_date(2026, 9, 1))]), (2026, 9), 1.0, (2026, 8))
     )
     html = env.get_template("stats.html").render(**base, **bare_ctx)
-    assert "no price<" in html and "No price yet" in html and '<span class="v">$0' not in html, "the month view says it too"
+    assert "No price yet" in html and '<span class="v">$0' not in html, "the month view says it too"
     # With a plan set, the unpriced charges are away ones: no plan to set, a place to price.
     for ctx in (dict(bare_ctx, rate_plan="PG&E EV2A"), dict(bare_ctx, period="year", rate_plan="PG&E EV2A")):
         html = env.get_template("stats.html").render(**base, **ctx)
@@ -1125,7 +1133,7 @@ def test_detail_templates_render_with_plausible_rows():
     )
     assert 'name="route_parked_pushover" id="route_parked_pushover" aria-label="Parked on Pushover" checked data-autosave>' in html
     assert 'name="route_parked_discord" id="route_parked_discord" aria-label="Parked on Discord" data-autosave>' in html
-    assert 'name="route_login_discord" id="route_login_discord" aria-label="Sign-in on Discord" data-autosave>' in html and 'aria-label="Set off on Discord" checked data-autosave>' in html
+    assert 'name="route_login_discord" id="route_login_discord" aria-label="Sign-in on Discord" data-autosave>' in html and 'aria-label="Started driving on Discord" checked data-autosave>' in html
     assert 'name="routes_shown"' in html
     assert "ha/start" not in html and 'id="ha"' not in html and "Garage door" not in html, "no link yet: the Garage door section is not on the page at all"
     data_html = lambda ha: env.get_template("settings_data.html").render(**sec, section="data", label="Data", data_checks=checks, raw_readings=False, ha=ha)  # noqa: E731
@@ -1222,7 +1230,15 @@ def test_detail_templates_render_with_plausible_rows():
     assert "from a sign-in file" in html and "secrets/lucid-token.json" in html and "kept in the app" in html and "set in .env" in html and "older token setting" not in html
     for k in ("tesla", "teslafi", "teslamate", "lucid"):
         assert f'id="add-{k}"' in html and f'id="pane-{k}"' in html
-    assert html.index('id="pane-teslafi"') < html.index('name="token"') < html.index('id="pane-teslamate"') < html.index('name="url"') < html.index('id="pane-lucid"') < html.index('name="password"')
+    assert (
+        html.index('id="pane-lucid"')
+        < html.index('name="password"')
+        < html.index('id="pane-tesla"')
+        < html.index('id="pane-teslafi"')
+        < html.index('name="token"')
+        < html.index('id="pane-teslamate"')
+        < html.index('name="url"')
+    ), "Lucid first"
     assert 'id="accts" data-waiting="0"' in html, "nothing under way: the rows do not poll"
     under_way = [
         {"where": "app", "id": 7, "kind": "lucid", "what": "Lucid account", "cars": [], "kept": "x", "retry": False, "config": {"pending": True}, "state": "wait", "text": "Signing in…", "at": None},
@@ -1753,7 +1769,7 @@ def test_single_car_now_leads_with_state_and_lists_rows():
     assert '<div class="homerow"><section class="pwrow pwt"' in one and "Powering home" in one, "a one-car household's Now carries the house's row"
     assert "charged 17 kWh today" in html and "route" in html and "$0.46" in html and "17.4 kWh" in html
     quiet = env.get_template("now.html").render(**dict(ctx, drives=[], charges=[]), today=None)
-    assert "no drives today" in quiet and "No drives yet" in quiet
+    assert "no drives today" not in quiet and "no charge today" not in quiet and "No drives yet" in quiet, "a day with nothing says nothing"
     # a parked car with drives today: the car close up, and beside it a second map of the day's drives
     here = dict(car, lat=39.78, lon=-89.65)
     pathed = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[[[39.7, -89.6], [39.78, -89.65]]], path_kind="today"), today={"drives": 2, "miles": 9.0})
@@ -1762,6 +1778,9 @@ def test_single_car_now_leads_with_state_and_lists_rows():
     assert "<figcaption>Last drive" in last
     still = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[]), today=None)
     assert 'id="map"' in still and 'id="map-day"' not in still and 'class="maps2 one"' in still, "no route, one map"
+    assert 'class="nobase"' in still and "Map backgrounds are off" in still, "a phone shows one line in place of blank maps"
+    miles = env.get_template("now.html").render(**dict(ctx, car=dict(car, odometer_mi=1234.0, software="3.4.1")), today=None)
+    assert 'class="ft-line"' in miles and "1,234 mi" in miles and "Software 3.4.1" in miles and "Odometer</span>" not in miles and "Software</span>" not in miles
     assert "leaflet.js" in still and "leaflet.js" not in html, "the map files load only when Now has a position to draw"
     # asleep, plug state unknown, no commands: no Charge tile saying only "—"
     asleep = env.get_template("now.html").render(**dict(ctx, car=dict(car, status="Asleep", charging_power_kw=None, plugged=None)), today=None)
@@ -1816,10 +1835,37 @@ def test_an_unfinished_drive_does_not_count_as_driven_today(monkeypatch):
 
 def test_saving_thresholds_or_hiding_a_row_forgets_today():
     src = (Path(__file__).parent / "app.py").read_text()
-    save = src[src.index("async def settings_save") : src.index("@site.get(\"/charging\"")]
+    save = src[src.index("def settings_save") : src.index("@site.get(\"/charging\"")]
     assert '_cache.pop("today", None)' in save
     hide = src[src.index("def set_hidden") : src.index("@site.post(\"/drives/{trip_id}/hide\")")]
     assert '_cache.pop("today", None)' in hide
+
+
+def test_hiding_a_drive_makes_its_cars_recent_efficiency_stale_but_hiding_a_charge_does_not(monkeypatch):
+    app_module = _app(monkeypatch)
+    ran = []
+
+    class Conn:
+        def execute(self, q, params=None):
+            ran.append((q, params))
+            return self
+
+        def commit(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(app_module, "db", lambda: Conn())
+    app_module.set_hidden("drive", 42, True)
+    stale = [(q, p) for q, p in ran if "recent_updated_at" in q]
+    assert len(stale) == 1 and "NULL" in stale[0][0] and stale[0][1] == (42,), "the figure is worked out again at the next pass, not up to a day later"
+    ran.clear()
+    app_module.set_hidden("charge", 7, True)
+    assert not [q for q, _ in ran if "recent_updated_at" in q]
 
 
 def test_single_car_now_small_things():
@@ -1856,7 +1902,7 @@ def test_single_car_now_small_things():
         ticks=[],
         today={"drives": 0, "miles": 0.0, "kwh": 0.0},
     )
-    assert "no charge today" in html, "the same two pills as the garage card"
+    assert "no charge today" not in html, "a day with nothing says nothing"
     assert "<b> kWh</b>" not in html and "<b>—</b>" in html, "a charge still running has no kWh yet"
     assert "<title>Alpha · Asleep · Car Command</title>" in html
 

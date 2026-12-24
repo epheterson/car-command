@@ -12,6 +12,7 @@ anywhere else it says the city, never the street, and no latitude, longitude, sp
 
 from __future__ import annotations
 
+import lifetime
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -49,6 +50,8 @@ class Data:
     now: Callable[[], datetime]  # local, aware
     tz: object
     currency: str = "$"
+    places: Callable[[], list[dict]] = list  # [{id, name}]
+    visits: Callable[[int, str | None], list[dict]] = lambda place_id, vin: []  # placespage.visit_list, cars by name
 
 
 # ---- time -------------------------------------------------------------------------------------
@@ -403,7 +406,9 @@ def build(data: Data) -> dict[str, Tool]:
                 "to": rep["now_at"].astimezone(tz).date().isoformat(),
                 "odometer_mi": [num(rep["odo"][0], 0), num(rep["odo"][1], 0)],
             }
-            for key in ("best", "first"):
+            if not rep["ready"]:
+                row["note"] = f"too little history for a loss figure: needs {lifetime.MIN_DAYS} days and {2 * lifetime.ENDS} charges"
+            for key in ("best", "first") if rep["ready"] else ():
                 got = rep["losses"].get(key)
                 if got:
                     row[f"lost_since_{key}"] = {"mi": num(got["lost"], 0), "pct": num(got["pct"] * 100)}
@@ -457,6 +462,14 @@ def build(data: Data) -> dict[str, Tool]:
                 row["at"] = [d["place"].get("latitude"), d["place"].get("longitude")]
             rows.append(row)
         return {"span": args.get("span") or "all", "places": rows}
+
+    def place_visits(args, scope):
+        vin, _ = target(data, scope, args.get("car"))
+        # the site's own names (often a street) only with coordinates, as everywhere else
+        place = find_place([p for p in data.places() if scope.coords or not p.get("auto")], args["place"])
+        limit, offset = _limit(args)
+        rows = data.visits(place["id"], vin)
+        return {"place": place["name"], "visits_total": len(rows), **page(rows, limit, offset, lambda v: v)}
 
     def software_versions(args, scope):
         _, cars = target(data, scope, args.get("car"))
@@ -538,6 +551,18 @@ def build(data: Data) -> dict[str, Tool]:
         ),
         Tool("top_places", "The places drives most often end at, with arrivals and the last visit.", {"car": CAR, "span": SPAN, "limit": {"type": "integer", "minimum": 1, "maximum": 15}}, top_places),
         Tool(
+            "place_visits",
+            "Every visit to one named place, newest first: when the cars arrived and left (local time; leave is absent while a car is still there) and which cars. Cars that came together or re-parked count as one visit. Answers 'when was I last at X' and 'how often do we go to X'.",
+            {
+                "place": {"type": "string", "minLength": 1, "maxLength": 120, "description": "The place's name, as the site shows it (case does not matter; a unique part of it will do)."},
+                "car": CAR,
+                "limit": LIMIT,
+                "offset": OFFSET,
+            },
+            place_visits,
+            required=("place",),
+        ),
+        Tool(
             "software_versions",
             "The software versions each car has run: when each arrived, how many days it stayed, the odometer then and the range at 100 % on it; and how often updates come.",
             {"car": CAR, "limit": {"type": "integer", "minimum": 1, "maximum": 40, "description": "Versions to list, newest first (default 8)."}},
@@ -559,6 +584,20 @@ def record_value(t: dict) -> dict:
     if t.get("note"):
         out["among"] = f"drives of {t['note']:g} mi or more"
     return out
+
+
+def find_place(places: list[dict], text: str) -> dict:
+    """The one place `text` names: its whole name, else the one name it is part of (case ignored)."""
+    want = text.strip().casefold()
+    exact = [p for p in places if p["name"].casefold() == want]
+    if len(exact) == 1:
+        return exact[0]
+    part = exact or [p for p in places if want in p["name"].casefold()]
+    if len(part) == 1:
+        return part[0]
+    if not part:
+        raise ToolError(f"no place is named {text!r}")
+    raise ToolError(f"{text!r} matches {len(part)} places: " + "; ".join(sorted({p['name'] for p in part})[:8]))
 
 
 def named(place: dict, scope: Scope) -> str:

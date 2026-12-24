@@ -161,3 +161,32 @@ def test_gather_measures_odometer_and_drives_over_the_same_stretch():
     gather(Spy({}), "V1", "Alpha", "feed", NOW)
     assert seen["odo"] == ("V1", first, last)
     assert seen["sum"] == ("V1", first)
+
+
+def test_a_connector_whose_plugin_stopped_writing_says_so_within_the_hour():
+    """The recorder reads the connector's tree; the plugin's states stopped two days ago (Nov 2026)."""
+    car = {
+        "vin": "V3",
+        "name": "Charlie",
+        "source": "live",
+        "source_name": "Lucid (CarConnectivity)",
+        "raw_newest": NOW - 2 * D,
+        "recorded_newest": NOW - 5 * timedelta(minutes=1),
+        "odo_7d": 80.0,
+        "trips_7d": 10.0,
+        "state_current": True,
+    }
+    out = check(car, NOW)
+    assert [f["kind"] for f in out] == ["unlogged"] and out[0]["level"] == "bad"
+    assert out[0]["text"].startswith("Charlie's readings arrive but Lucid (CarConnectivity) has logged nothing from them since ") and "(2 days ago)" in out[0]["text"]
+    assert check(dict(car, raw_newest=NOW - 40 * timedelta(minutes=1), recorded_newest=NOW), NOW)[0]["kind"] == "unlogged", "40 minutes behind is already a finding"
+    assert check(dict(car, raw_newest=NOW - timedelta(minutes=2), recorded_newest=NOW, trips_7d=80.0), NOW) == [], "a poll behind is not"
+    asleep = dict(car, raw_newest=NOW - timedelta(minutes=1), recorded_newest=NOW - 2 * D, trips_7d=80.0)
+    assert check(asleep, NOW) == [], "a sleeping car records nothing new while the plugin keeps its state current"
+    assert [f["kind"] for f in check(dict(car, state_current=False), NOW)] == ["quiet"], "a plugin that never moves its rows is not judged by them: the day-old check, as before"
+
+
+def test_gather_reads_the_recorders_newest_reading_for_a_connector_car():
+    conn = Conn({"last_date - first_date": 1, "FROM states": NOW - 2 * D, "FROM cc_positions WHERE vin = %s AND import_id IS NULL": NOW, "GREATEST": NOW, "SUM(destination_odometer": 9.0})
+    live = gather(conn, "V3", "Charlie", "live", NOW)
+    assert live["raw_newest"] == NOW - 2 * D and live["recorded_newest"] == NOW and live["state_current"] is True

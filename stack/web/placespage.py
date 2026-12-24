@@ -48,6 +48,34 @@ def stays(arrivals: list[tuple], places: list[dict], tz, keep: int = 40) -> dict
     return out
 
 
+VISIT_GAP = timedelta(minutes=15)  # a car moved across the lot, or a second car came along: still one visit
+
+
+def visit_list(arrivals: list[tuple], place: dict, places: list[dict], tz, vin: str | None = None) -> list[dict]:
+    """Each visit to one place, newest first: {arrive, leave, cars}, local ISO time, `leave`
+    None while a car is still there. Stops that overlap or sit within VISIT_GAP of each other
+    are one visit (two cars arriving together, or one re-parked), so the count is of outings,
+    not of drives. `arrivals` as stays() takes them; `vin`: only that car's stops."""
+    index = PlaceIndex(places)
+    stops = sorted(
+        (arrived, left, v)
+        for v, lat, lon, arrived, left in arrivals
+        if lat is not None and lon is not None and (vin is None or v == vin) and (p := place_for(lat, lon, index)) and p["id"] == place["id"]
+    )
+    out: list[dict] = []
+    for arrived, left, v in stops:
+        # A stop with no departure (that car's last drive) joins by its arrival only, so a
+        # car that never moved again cannot swallow every later visit.
+        cur = out[-1] if out else None
+        if cur and arrived <= cur["end"] + VISIT_GAP:
+            cur["end"] = max(cur["end"], left or arrived)
+            cur["open"] = cur["open"] or left is None
+            cur["cars"].add(v)
+        else:
+            out.append({"arrive": arrived, "end": left or arrived, "open": left is None, "cars": {v}})
+    return [{"arrive": s["arrive"].astimezone(tz).isoformat(), "leave": None if s["open"] else s["end"].astimezone(tz).isoformat(), "cars": sorted(s["cars"])} for s in reversed(out)]
+
+
 COORDINATES = re.compile(r"^\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*$")
 
 

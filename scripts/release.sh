@@ -3,7 +3,7 @@
 # has passed on the exact commit that will ship.
 #
 #   scripts/release.sh check          everything that can be checked here: a clean tree, the version
-#                                     and its dated CHANGELOG section, the formatters at the versions
+#                                     and its dated CHANGELOG section with Highlights, the formatters at the versions
 #                                     CI pins, every test suite, and the public snapshot (secrets,
 #                                     the maintainer's private words, no session links)
 #   scripts/release.sh stage          check, then put the snapshot on the public repo as one commit on
@@ -28,6 +28,7 @@ check() {
     say "clean tree, version $VERSION"
     [ -z "$(git status --porcelain)" ] || die "the tree has changes; commit or drop them first"
     grep -Eq "^## \[$VERSION\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || die "CHANGELOG.md has no dated section for $VERSION"
+    [ -n "$(scripts/release-notes.sh "$VERSION" "$REPO")" ] || die "CHANGELOG.md's $VERSION section has no ### Highlights (they are the release notes)"
 
     say "formatters at the versions CI pins"
     pins=$(sed -n 's/.*pip install \(black==[^ ]*\) \(ruff==[^ ]*\).*/\1 \2/p' .github/workflows/test.yml | head -1)
@@ -39,6 +40,8 @@ check() {
 
     say "test suites"
     (cd stack/web && python3 -m pytest -q -p no:cacheprovider) | tail -1
+    (cd stack/maps && python3 -m pytest -q -p no:cacheprovider) | tail -1
+    (cd stack/driveway && python3 -m pytest -q -p no:cacheprovider) | tail -1
     (cd stack/cc && python3 -m pytest -q -p no:cacheprovider) | tail -1
     (cd stack/aio && python3 -m pytest -q -p no:cacheprovider) | tail -1
 

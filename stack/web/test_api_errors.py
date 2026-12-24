@@ -105,3 +105,40 @@ def test_since_and_until_bound_the_drives_and_charges_asked_for(world, monkeypat
     assert (limit0, a0, b0) == (50, None, None), "no window: the 50 most recent, as before"
     assert (a1.date().isoformat(), b1.date().isoformat(), limit1) == ("2026-10-01", "2026-10-08", app.API_WINDOW_MAX)
     assert a2.date().isoformat() == "2026-10-01" and b2 is None and limit2 == app.API_WINDOW_MAX
+
+
+def test_place_visits_answer_a_read_token_with_names_and_no_coordinates(world, monkeypatch):  # noqa: F811
+    from datetime import datetime, timezone
+
+    app, client = world
+    c = with_token(app, client)
+    place = {"id": 7, "name": "Springfield Winery", "latitude": 40.0, "longitude": -74.0, "radius_m": 150}
+    monkeypatch.setattr(app, "places", lambda: [place])
+    monkeypatch.setattr(app, "car_names", lambda: {"ALPHA1": "Alpha"})
+    t = datetime(2026, 9, 1, 20, tzinfo=timezone.utc)
+    monkeypatch.setattr(app, "place_arrivals", lambda: [("ALPHA1", 40.0, -74.0, t, t.replace(hour=22))])
+    assert c.get("/api/places").json() == {"places": [{"id": 7, "name": "Springfield Winery"}]}
+    r = c.get("/api/places/7/visits").json()
+    assert r["place_id"] == 7 and r["name"] == "Springfield Winery" and r["visits"][0]["cars"] == ["Alpha"]
+    assert "latitude" not in str(r) and "-74" not in str(r)
+    assert c.get("/api/places/8/visits").status_code == 404
+    assert stranger(client).get("/api/places/7/visits").status_code == 401
+
+
+def test_a_one_car_token_learns_only_the_places_its_car_has_been(world, monkeypatch):  # noqa: F811
+    from datetime import datetime, timezone
+
+    app, client = world
+    c = with_token(app, client)
+    next(iter(app.TOKENS.values()))["vin"] = "BRAVO2"
+    winery = {"id": 7, "name": "Springfield Winery", "latitude": 40.0, "longitude": -74.0, "radius_m": 150}
+    library = {"id": 8, "name": "Springfield Library", "latitude": 41.0, "longitude": -74.0, "radius_m": 150}
+    t = datetime(2026, 9, 1, 20, tzinfo=timezone.utc)
+    monkeypatch.setattr(app, "_cache", {})
+    monkeypatch.setattr(app, "places", lambda: [winery, library])
+    monkeypatch.setattr(app, "car_names", lambda: {"ALPHA1": "Alpha", "BRAVO2": "Bravo"})
+    monkeypatch.setattr(app, "live_vehicle", lambda vin=None: {"vin": vin})
+    monkeypatch.setattr(app, "place_arrivals", lambda: [("ALPHA1", 40.0, -74.0, t, None), ("BRAVO2", 41.0, -74.0, t, None)])
+    assert c.get("/api/places?vin=BRAVO2").json() == {"places": [{"id": 8, "name": "Springfield Library"}]}
+    assert c.get("/api/places/8/visits?vin=BRAVO2").json()["name"] == "Springfield Library"
+    assert c.get("/api/places/7/visits?vin=BRAVO2").status_code == 404, "not even its name"

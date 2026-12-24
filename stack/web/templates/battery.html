@@ -22,7 +22,7 @@
 <h2 class="sec">Last 30 days</h2>
 {# the level now is the chart's headline, the range beside it: no separate Now card #}
 {{ parts.chart('bat-' ~ c.vin, b.chart, ((c.range_mi|dist) ~ ' ' ~ u.dist) if c.get('range_mi') else '', ((c.soc|num) ~ '%') if c.get('soc') is not none else none) }}
-{% if b.life %}{% set L = b.life %}{% set vq = ('&vin=' ~ c.vin) if q else '' %}{% set sq = ('&start=' ~ (L.start|num)) if L.start else '' %}
+{% if b.life and b.life.ready %}{% set L = b.life %}{% set vq = ('&vin=' ~ c.vin) if q else '' %}{% set sq = ('&start=' ~ (L.start|num)) if L.start else '' %}
 {# The pack's whole life: range at 100 % along the odometer (or the calendar), a point per
    stretch of charges (how many it rests on in the card), the trend through them on the
    same scale, new years marked and every update a tick on the top edge. Loss leads, read
@@ -44,7 +44,12 @@
   <div class="life-ctl"><nav class="segmented" aria-label="Along">{% for k, lbl in [('odo', 'Odometer'), ('date', 'Date')] %}<a href="{{ root }}/battery?by={{ k }}&loss={{ L.loss }}{{ sq }}{{ vq }}#lifetime"{% if L.by == k %} aria-current="page"{% endif %}>{{ lbl }}</a>{% endfor %}</nav></div>
   {{ parts.chart('life-' ~ c.vin, L.chart, 'now, on the trend', (L.now|dist) ~ ' ' ~ u.dist) }}
 </section>
-{% elif b.full %}<h2 class="sec">Range at 100%, 90 days</h2>{{ parts.chart('full-' ~ c.vin, b.full) }}{% endif %}
+{% else %}
+{# Too little history for a loss or a trend: say from when, beside the readings themselves #}
+{% if b.life %}{% set L = b.life %}<h2 class="sec" id="lifetime">Lifetime loss and trend</h2>
+<div class="tiles pair"><div class="tile"><span class="l">Shows</span><span class="v"><small>{% if L.ready_at > L.now_at %}From {{ L.ready_at|local('%b %-d, %Y') }}{% else %}After {{ L.short }} more {{ L.short|plural('charge') }}{% endif %}</small></span><span class="d">{% if L.short %}{{ L.charges|num }} of {{ L.charges + L.short }} charges to {{ L.min_level }}% or more so far{% else %}needs a season of charges{% endif %}</span></div></div>{% endif %}
+{% if b.full %}<h2 class="sec">Range at 100%, 90 days</h2>{{ parts.chart('full-' ~ c.vin, b.full) }}{% endif %}
+{% endif %}
 {% if h and h.chart %}<h2 class="sec">Battery health, {{ h.days }} days</h2>{{ parts.chart('health-' ~ c.vin, h.chart, "the car's own figure", h.now|num(0 if h.now == h.now|round else 1)) }}{% endif %}
 
 </section>

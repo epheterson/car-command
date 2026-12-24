@@ -34,3 +34,12 @@ def test_a_rename_that_collides_is_told_apart_too_and_one_that_does_not_is_left_
     shown = carnames.display_names({"V-AAAA1": "Comet", "V-BBBB2": "Nova"}, {"V-BBBB2": "Comet"})
     assert shown == {"V-AAAA1": "Comet (AAA1)", "V-BBBB2": "Comet (BBB2)"}
     assert carnames.display_names({"V-AAAA1": "Comet", "V-BBBB2": "Comet"}, {"V-BBBB2": "Nova"}) == {"V-AAAA1": "Comet", "V-BBBB2": "Nova"}
+
+
+def test_the_tail_that_told_two_cars_apart_is_not_part_of_a_saved_name():
+    assert carnames.without_tail("Comet (1111)", "VINAAAA1111") == "Comet"
+    assert carnames.without_tail("Comet (aaa1111)", "VINAAAA1111") == "Comet", "case does not matter"
+    assert carnames.without_tail("Comet (2222)", "VINAAAA1111") == "Comet (2222)", "someone else's tail is the owner's own words"
+    assert carnames.without_tail("Comet (111)", "VINAAAA1111") == "Comet (111)", "tails are four characters or more"
+    assert carnames.without_tail("Comet", "VINAAAA1111") == "Comet"
+    assert carnames.without_tail("(1111)", "VINAAAA1111") == "(1111)", "a name that is only the tail stays"

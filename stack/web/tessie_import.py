@@ -39,6 +39,8 @@ from bisect import bisect_left
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import zonelist
+
 from history import _t, fill_after_import, live_since, write_history
 from teslafi_history import _rows, build_rows, save_trip_facts
 from teslafi_import import USABLE_KWH, _Runs, model_from_vin
@@ -48,6 +50,8 @@ BASE = os.environ.get("TESSIE_URL", "https://api.tessie.com")
 UTC = timezone.utc
 PAUSE = float(os.environ.get("TESSIE_PAUSE_S", "1.0"))  # between requests: Tessie documents no rate limit, so one a second
 EARLIEST = datetime(2012, 6, 1, tzinfo=UTC)  # no Tesla was delivered before this
+PAGE_LIMIT = 1000  # rows asked for per drives/charges request; a response this full is split by time, never taken as everything
+MIN_SPLIT_S = 3600  # a window shorter than this is not split further
 STOP_AFTER = 12  # months in a row with nothing in them, walking back, before the history is taken to have begun
 DC_KW = 25.0  # a charge that drew more than this is DC even where Tessie does not call it a Supercharger
 LABEL = "tessie import"
@@ -110,6 +114,18 @@ def http_fetcher(token: str, pause: float = PAUSE, tries: int = 6, client=None, 
         raise TessieError("unreachable")  # pragma: no cover
 
     return fetch
+
+
+def window_results(fetch, path: str, lo: int, hi: int, **params) -> list:
+    """Every row between lo and hi (epoch seconds). Tessie documents `limit` and no paging, so a response that
+    came back full may be cut short: ask again for each half of the window rather than call it all loaded."""
+    got = results(fetch(path, limit=PAGE_LIMIT, **{"from": lo, "to": hi}, **params))
+    if len(got) < PAGE_LIMIT:
+        return got
+    if hi - lo < MIN_SPLIT_S:
+        raise TessieError(f"Tessie returned {PAGE_LIMIT} rows inside one hour, so more may be missing; nothing was loaded for it.")
+    mid = (lo + hi) // 2
+    return window_results(fetch, path, lo, mid, **params) + window_results(fetch, path, mid + 1, hi, **params)
 
 
 def results(body) -> list:
@@ -411,9 +427,9 @@ def import_car(
         if not again and loaded_for_good(conn, iid, end):
             empty = 0
             continue
-        span = {"from": int(start.timestamp()), "to": int(end.timestamp()) - 1}
-        drives = [t for t in map(trip_from, results(fetch(f"/{vin}/drives", distance_format="mi", temperature_format="f", timezone="UTC", **span))) if t]
-        charges = [c for c in map(charge_from, results(fetch(f"/{vin}/charges", distance_format="mi", timezone="UTC", **span))) if c]
+        span = (int(start.timestamp()), int(end.timestamp()) - 1)
+        drives = [t for t in map(trip_from, window_results(fetch, f"/{vin}/drives", *span, distance_format="mi", temperature_format="f", timezone="UTC")) if t]
+        charges = [c for c in map(charge_from, window_results(fetch, f"/{vin}/charges", *span, distance_format="mi", timezone="UTC")) if c]
         if not drives and not charges:
             empty += 1
             if since is None and empty >= STOP_AFTER:
@@ -501,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Set TESSIE_TOKEN in stack/.env (a token from dash.tessie.com/settings/api).", file=sys.stderr)
         return 2
     since = datetime.fromisoformat(args.since).replace(tzinfo=UTC) if args.since else None
-    tz = ZoneInfo(os.environ.get("TZ", "America/Los_Angeles"))
+    tz = zonelist.zone(os.environ.get("TZ"))
     fetch = http_fetcher(token)
     try:
         cars = [c for c in vehicles(fetch) if not args.vin or c["vin"] == args.vin]

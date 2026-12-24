@@ -51,7 +51,7 @@
   {% elif ha.env %}
     <div class="set-row"><span class="set-l">Home Assistant<span class="set-s">linked in .env</span></span><div class="set-c"><a class="btn sm" href="{{ root }}/settings/alerts#ha">Garage door</a></div></div>
   {% else %}
-    <form class="set-row garage" method="post" action="{{ root }}/settings/alerts/ha/start"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <form class="set-row garage" method="post" action="{{ root }}/settings/alerts/ha/start" data-power="always"><input type="hidden" name="csrf_token" value="{{ csrf }}">
       <label class="set-l" for="ha-url">Home Assistant<span class="set-s">its address</span></label>
       <div class="set-c"><input class="field" id="ha-url" name="url" type="url" inputmode="url" placeholder="http://homeassistant.local:8123" value="{{ ha_typed or '' }}" required><button class="btn sm primary">Connect</button></div></form>
   {% endif %}

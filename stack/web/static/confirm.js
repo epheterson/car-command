@@ -19,6 +19,8 @@
     },
     switch: (f) => [...f.querySelectorAll("[data-power-switch]")].some((e) => e.checked && !e.defaultChecked),
     garage: (f) => now(field(f, "mode")) === "open" && (changed(f, "mode") || changed(f, "vin") || changed(f, "place")),
+    close: (f) => now(field(f, "mode")) === "close" && changed(f, "mode"),
+    share: (f) => field(f, "share_place").some((e) => e.checked),
     door: (f) => f.dataset.garageOpen === "1" && changed(f, "entity"),
   };
   // the row drawn by the server (a refused save) reloads the page once confirmed; a cloned one posts its form

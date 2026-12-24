@@ -10,12 +10,13 @@ import argparse
 import os
 import sys
 from datetime import datetime
-from zoneinfo import ZoneInfo
+
+import zonelist
 
 import facts
 from history import fill_after_import
 
-TZ = ZoneInfo(os.environ.get("TZ", "America/Los_Angeles"))
+TZ = zonelist.zone(os.environ.get("TZ"))
 
 
 def _n(v) -> str:

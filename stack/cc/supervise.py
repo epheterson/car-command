@@ -56,6 +56,12 @@ TRIAL_S = 120
 ROLE_RETRY_S = 300
 QUICK_LIMIT = 2
 RETRY_FIRST_S, RETRY_MAX_S = 60, 6 * 3600
+# The database plugin sets its health every 10 s while its loop runs. Its thread once died on a
+# database restart (0.4.5: a failed transaction never rolled back) and wrote nothing for two days
+# while the connector, the recorder and every health check carried on; only a restart brings it back.
+BEAT_STALE_S = 120
+WATCH_EVERY_S = 60
+KICK_GAP_S = 900  # each start is a Lucid token login, and those are rate-limited
 
 
 def _span(seconds: float) -> str:
@@ -128,11 +134,23 @@ def desired(rows: list[dict], env, app_token_path: str, cc_rows: list[dict] = ()
     return out
 
 
+def lucid_code(err: BaseException) -> str:
+    """The gRPC status name on a Lucid APIError ("UNAVAILABLE"), "" on anything else."""
+    return getattr(getattr(err, "code", None), "name", None) or ""
+
+
 def lucid_failure(err: BaseException) -> str:
     """Why a sign-in failed, in words: never the exception's class name, never its text (which can carry the account)."""
-    if isinstance(err, (OSError, TimeoutError)):
+    code = lucid_code(err)
+    if isinstance(err, (OSError, TimeoutError)) or code in ("UNAVAILABLE", "DEADLINE_EXCEEDED"):
         return "Lucid could not be reached. Check the connection, then sign in again."
-    return "Lucid did not accept the sign-in. Check the e-mail and password, then sign in again."
+    if code == "RESOURCE_EXHAUSTED":
+        return "Lucid is limiting sign-ins for now. Wait an hour, then sign in again."
+    if code in ("UNAUTHENTICATED", "PERMISSION_DENIED", "INVALID_ARGUMENT", "NOT_FOUND"):
+        return "Lucid did not accept the sign-in. Check the e-mail and password, then sign in again."
+    if code:
+        return f"Lucid answered with an error ({code}). Try again later."
+    return "The sign-in did not finish. Try again; the connector's log names the error."
 
 
 class Supervisor:
@@ -154,6 +172,7 @@ class Supervisor:
         wall=time.time,
         state_path=None,
         db_role=None,
+        beat=None,
     ):
         self.db, self.vault, self.spawn, self.sign_in, self.env = (db, vault, spawn, sign_in, env)
         self.template, self.config_path, self.app_token_path = (template, config_path, app_token_path)
@@ -168,6 +187,8 @@ class Supervisor:
         self.child, self.version, self.running = None, None, None
         self.cc_rows, self.trial, self.started, self.verified, self.proven = ([], [], 0.0, False, False)
         self.reads = 0  # reads of the sources since this process started
+        self.beat = beat or (lambda: None)  # when the database plugin last set its health (epoch s), or None unread
+        self.watched, self.kicked = 0.0, None
 
     def _present(self) -> dict:
         if self._have is None:
@@ -446,7 +467,7 @@ class Supervisor:
                 (json.dumps({"pending": False}), lucid_failure(err), row["id"]),
             )
             row.update(secret=None, config={"pending": False})
-            LOG.warning("Lucid: sign-in failed (%s); nothing kept", type(err).__name__)
+            LOG.warning("Lucid: sign-in failed (%s); nothing kept", lucid_code(err) or type(err).__name__)
         conn.commit()
 
     # ---- the child
@@ -597,6 +618,8 @@ class Supervisor:
                 self._judge_trial(None)
             if self.running.get("cc"):
                 self._set_deaths(0)
+        if self._watch():
+            return True
         self._role()
         version, rows, geocoder = self._read()
         if version is UNKNOWN:
@@ -615,6 +638,25 @@ class Supervisor:
         self._run(want)
         return True
 
+    def _watch(self) -> bool:
+        """Start CarConnectivity again when its database plugin has stopped checking in. A plugin
+        that says it is unhealthy is still running and recovers when the database does; one that
+        says nothing has a dead thread. True when it restarted."""
+        now = self.clock()
+        if now - self.watched < WATCH_EVERY_S or now - self.started < TRIAL_S or self.idle(self.running or {"connectors": "[]"}):
+            return False
+        self.watched = now
+        last = self.beat()
+        if last is None or self.wall() - last <= BEAT_STALE_S:
+            return False
+        if self.kicked is not None and now - self.kicked < KICK_GAP_S:
+            return False
+        LOG.warning("CarConnectivity's database plugin has not checked in for %s; starting CarConnectivity again", _span(self.wall() - last))
+        self.kicked = now
+        self.stop()
+        self._run(self._want(self.rows, self.geocoder))
+        return True
+
     def stop(self) -> None:
         if self.child and self.child.poll() is None:
             self.child.terminate()
@@ -622,6 +664,23 @@ class Supervisor:
                 self.child.wait(timeout=30)
             except Exception:  # noqa: BLE001
                 self.child.kill()
+
+
+def plugin_beat(env, timeout: float = 5) -> float | None:
+    """When the database plugin last set its health, from the REST plugin's tree (epoch s);
+    None when it cannot be read (CarConnectivity starting, the REST plugin off)."""
+    import base64
+    import urllib.request
+    from datetime import datetime
+
+    token = base64.b64encode(f"{env.get('REST_USER', '')}:{env.get('REST_PASSWORD', '')}".encode()).decode()
+    req = urllib.request.Request("http://127.0.0.1:40000/plugins/database", headers={"Authorization": f"Basic {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            upd = (json.loads(resp.read()).get("healthy") or {}).get("upd")
+        return datetime.fromisoformat(upd).timestamp() if upd else None
+    except Exception:  # noqa: BLE001 - unread is not stale
+        return None
 
 
 def _connect():
@@ -703,6 +762,7 @@ def main() -> int:
         uninstall=functools.partial(plugins.uninstall, run=privsep.run),
         state_path=os.path.join(os.environ.get("PYTHONUSERBASE") or "/plugins", ".carcommand-starts.json"),
         db_role=functools.partial(plugin_role.setup, dict(os.environ), secrets_dir=os.path.join(run_dir, "secrets")),
+        beat=functools.partial(plugin_beat, dict(os.environ)),
     )
 
     def on_term(*_):

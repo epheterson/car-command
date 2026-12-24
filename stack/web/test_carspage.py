@@ -25,6 +25,15 @@ def test_the_pack_says_where_it_came_from():
     assert model_figure("Tesla", "Model 3") == 75.0 and model_figure("Lucid", "Air") is None
 
 
+def test_a_fresh_lucid_sign_in_waits_for_its_first_reading_before_it_fails():
+    from datetime import datetime, timedelta, timezone
+
+    none = (None, "CarConnectivity reports no car.")
+    now = datetime.now(timezone.utc)
+    assert row_status("lucid", status=none, last_ok_at=now) == {"state": "wait", "text": "Signed in, waiting for the first reading", "at": None}
+    assert row_status("lucid", status=none, last_ok_at=now - timedelta(minutes=11))["state"] == "bad"
+
+
 def test_row_status_reads_as_a_dot_and_a_sentence():
     assert row_status("teslafi", status=(T, None)) == {"state": "ok", "text": "Working", "at": T}
     assert row_status("teslafi", status=(None, "Refused"))["state"] == "bad"

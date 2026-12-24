@@ -111,9 +111,11 @@ def test_the_page_asks_before_a_save_only_where_power_rises(site, client):  # no
     assert r.json()["ok"] is False and r.json()["owner"] is True and "password" in r.json()["said"]
 
 
-def test_the_commands_page_shows_the_saved_switches(site, client):  # noqa: F811
+def test_the_commands_page_shows_the_saved_switches(site, client, monkeypatch):  # noqa: F811
     """A switch shown off while saved on posts off with the next save of anything on the page."""
     import re
+
+    monkeypatch.setattr(site["app"], "no_tesla", lambda: False)  # the Tesla usage switch is there only with a Tesla
 
     client.cookies.set(auth.SESSION_COOKIE, site["cookie"])
     for on in (True, False):

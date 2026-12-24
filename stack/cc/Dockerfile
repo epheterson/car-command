@@ -13,6 +13,12 @@ ENV LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+# Fixes carried until upstream releases them, applied to the versions pinned in requirements.txt.
+# A patch that no longer applies fails the build, so bumping a pinned plugin means looking again.
+# plugin-database-0.4.5-loop-survives-restart: its background thread died on a database restart.
+COPY patches/ /tmp/patches/
+RUN cd "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
+ && for p in /tmp/patches/*.patch; do git apply -p2 "$p" || exit 1; done && rm -rf /tmp/patches
 
 # Which CarConnectivity connectors this image carries: pip specs, separated by semicolons
 # or newlines, from CC_CONNECTORS in stack/.env. Any brand CarConnectivity supports; the

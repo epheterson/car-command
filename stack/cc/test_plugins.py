@@ -180,3 +180,19 @@ def test_the_image_runs_plugins_as_the_user_on_a_volume_it_owns():
     assert "cc_plugins:/plugins" in cc and "\n  cc_plugins:\n" in compose
     schema = compose[compose.index("  schema:") : compose.index("  web:")]
     assert 'user: "10001:10001"' in schema
+
+
+def test_both_images_carry_the_patches_for_the_pinned_plugins():
+    """Each patch names the version it was cut for; that version is the one requirements.txt pins."""
+    pinned = dict(line.split("==") for line in (HERE / "requirements.txt").read_text().splitlines() if "==" in line and not line.startswith("#"))
+    patches = sorted((HERE / "patches").glob("*.patch"))
+    assert patches
+    for p in patches:
+        name = p.name.removesuffix(".patch")
+        package = next(k for k in pinned if name.startswith(k.removeprefix("carconnectivity-") + "-"))
+        assert name.startswith(f"{package.removeprefix('carconnectivity-')}-{pinned[package]}-"), f"{p.name} is not for {package}=={pinned[package]}"
+        assert "\n--- a/src/" in p.read_text(), "cut from the package's own tree: git apply -p2 lands it in site-packages"
+    for docker, src in ((HERE / "Dockerfile", ""), (HERE.parent / "aio" / "Dockerfile", "cc/")):
+        text = docker.read_text()
+        assert f"COPY {src}patches/ /tmp/patches/" in text and 'git apply -p2 "$p" || exit 1' in text, docker
+        assert text.index("-r requirements.txt") < text.index("git apply -p2"), "patched after the pinned install"

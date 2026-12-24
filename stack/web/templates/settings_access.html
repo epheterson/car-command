@@ -202,7 +202,7 @@
 {% for k in passkey_rows or [] %}<form id="pkrm-{{ loop.index }}" method="post" action="{{ root }}/settings/passkeys/remove"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="id" value="{{ k.id }}"></form>{% endfor %}
 <form id="mint" method="post" action="{{ root }}/settings/tokens" data-power="always"><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>
 {% for a in remembered_apps or [] %}<form id="forget-{{ loop.index }}" method="post" action="{{ root }}/settings/connect/forget"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="redirect_uri" value="{{ a.redirect_uri }}"><input type="hidden" name="client" value="{{ a.client }}"></form>{% endfor %}
-{% for t in tokens %}{% if t.kind == 'status' %}<form id="place-{{ t.hash[:16] }}" method="post" action="{{ root }}/settings/tokens/{{ t.hash }}/place"><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endif %}<form id="revoke-{{ t.hash[:16] }}" method="post" action="{{ root }}/settings/tokens/{{ t.hash }}/revoke"><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endfor %}
+{% for t in tokens %}{% if t.kind == 'status' %}<form id="place-{{ t.hash[:16] }}" method="post" action="{{ root }}/settings/tokens/{{ t.hash }}/place" data-power="share"><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endif %}<form id="revoke-{{ t.hash[:16] }}" method="post" action="{{ root }}/settings/tokens/{{ t.hash }}/revoke"><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endfor %}
 <script>
 /* Confirming commands: a passkey made or used here, or the PIN or password, then the page again */
 (() => {

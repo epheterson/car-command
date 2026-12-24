@@ -23,19 +23,19 @@ from datetime import time as dtime  # the `time` module is in use below; the cla
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, quote, urlparse
-from zoneinfo import ZoneInfo
 
 import httpx
 from html import escape as html_escape
 import psycopg
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi import File, Form, UploadFile
 import csv
 import io
 
 from starlette.background import BackgroundTask
+from starlette.datastructures import FormData
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -143,6 +143,7 @@ import autotag
 import logbook
 import manual
 import health as health_mod
+import links as links_mod
 import calview
 import tiredays
 import healthlog
@@ -190,7 +191,6 @@ import tesla_cmd
 import schedules
 import tesla_proxy
 import commands as commands_mod
-import commandcheck
 import expected as expected_mod
 import charge_hold
 import demo
@@ -214,6 +214,7 @@ import units as units_mod
 import raw
 import notify as notify_mod
 import weather
+import workers
 from summary import daily_summary_text, drive_announcement_due, drive_whole, summary_due
 from teslafi_live import TeslaFiPoller
 from teslamate_live import TeslaMatePoller
@@ -259,7 +260,7 @@ DB_URL = os.environ["DATABASE_URL"]
 EXPECTED = expected_mod.Expected()  # what accepted commands set, shown until the cars say so
 REST_URL = os.environ.get("CC_REST_URL", "http://carcommand-cc:40000")
 REST_AUTH = base64.b64encode(f"{os.environ['REST_USER']}:{os.environ['REST_PASSWORD']}".encode()).decode()
-TZ = ZoneInfo(os.environ.get("TZ", "America/Los_Angeles"))
+TZ = zonelist.zone(os.environ.get("TZ"))
 # No generated Swagger page: docs/api.md is the reference, and the page showed a stale version and loaded an external favicon the CSP blocks.
 site = FastAPI(title="Car Command", version=version.VERSION, docs_url=None, redoc_url=None, openapi_url=None)
 site.add_middleware(GZipMiddleware, minimum_size=2048)
@@ -311,6 +312,14 @@ def typed(value, kind: type):
     return value if isinstance(value, kind) else None
 
 
+GARAGE_FRESH_S = 2  # one page asks several times over: one answer serves it
+
+
+def forget_garage() -> None:
+    """The next read goes to the connector: for the recorder, and around a command."""
+    _cache.pop("garage_fresh", None)
+
+
 def garage() -> dict:
     """Every vehicle the connector has, or an empty dict when it is not answering.
 
@@ -319,12 +328,15 @@ def garage() -> dict:
     page. A connector that is down is now a missing panel, not a missing site."""
     if (held := _cache.get("connector_down")) and (datetime.now(timezone.utc) - held[0]).total_seconds() < 15:
         return {}
+    if (kept := _cache.get("garage_fresh")) and time.monotonic() - kept[0] < GARAGE_FRESH_S:
+        return kept[1]
     try:
         r = httpx.get(f"{REST_URL}/garage", headers={"Authorization": f"Basic {REST_AUTH}"}, timeout=8)
         r.raise_for_status()
     except httpx.HTTPError as err:
         # Remembered for a quarter minute: a hung connector must not cost every page its timeout.
         LOG.info("connector not answering: %s", err.__class__.__name__)
+        forget_garage()
         _cache["connector_down"] = (datetime.now(timezone.utc), "CarConnectivity is not answering.")
         _cache.setdefault("connector_down_since", datetime.now(timezone.utc))
         return {}
@@ -333,12 +345,22 @@ def garage() -> dict:
     _cache["connector_seen"] = True
     tree = r.json() or {}
     _cache["garage_tree"] = (datetime.now(timezone.utc), tree)  # the recorder's snapshot hook keeps it raw
+    _cache["garage_fresh"] = (time.monotonic(), tree)
     return tree
 
 
 NO_CONNECTOR = "CarConnectivity is not running; every page reads logged history."
 CONNECTOR_GRACE_S = 60
-NEEDS_CONNECTOR = "CarConnectivity is not running, so nothing was saved. Start it: docker compose -f stack/docker-compose.yml up -d cc"
+
+
+def one_container() -> bool:
+    """Whether this install is the single container (it sets CC_INSTALL), which has no compose file."""
+    return os.environ.get("CC_INSTALL") == "one-container"
+
+
+def connector_start() -> str:
+    """The command that gets the connector running again, for this install."""
+    return "docker restart carcommand" if one_container() else "docker compose -f stack/docker-compose.yml up -d cc"
 
 
 def connector_answers() -> bool:
@@ -965,6 +987,24 @@ def record_car_figures(car: dict) -> None:
         HEALTH.keep(car["vin"], kept)  # only once it is in the table: a failed commit tries again next tick
 
 
+def record_car(car: dict) -> None:
+    """Everything a connector car says that is gone once it stops saying it, but its position (the
+    recorder writes that): software, the charge's meter, battery health, the raw tree and the runs."""
+
+    def keep_raw():
+        if held := _cache.get("garage_tree"):
+            raw_keeper.keep(car["vin"], held[1].get(car["vin"]) or {})
+
+    workers.steps(
+        LOG,
+        ("software", record_software, car["vin"], car.get("software")),
+        ("software history", record_ota_history, car["vin"]),
+        ("meter and health", record_car_figures, car),
+        ("raw", keep_raw),
+        ("runs", record_runs, car),
+    )
+
+
 def record_runs(car: dict) -> None:
     """The live half of the interval tables the importer fills from an export.
 
@@ -1324,10 +1364,19 @@ def with_street(rows: list[dict], cells: dict) -> list[dict]:
 PLACE_COLUMNS = "id, name, latitude, longitude, radius_m, auto, visits, address, user_address, icon, price, merged_into"
 
 
+PLACES_KEPT_S = 30  # for a change made outside the site; the site's own are forgotten at once (forget_places)
+
+
 def place_rows() -> list[dict]:
     """Every row of cc_places, busiest first, merged ones included."""
+    if (kept := _cache.get("place_rows")) and time.monotonic() - kept[0] < PLACES_KEPT_S:
+        return [dict(r) for r in kept[1]]
+    edits = _cache.get("place_edits", 0)
     with db() as conn:
-        return conn.execute(f"SELECT {PLACE_COLUMNS} FROM cc_places ORDER BY visits DESC NULLS LAST, name").fetchall()
+        rows = conn.execute(f"SELECT {PLACE_COLUMNS} FROM cc_places ORDER BY visits DESC NULLS LAST, name").fetchall()
+    if _cache.get("place_edits", 0) == edits:  # an edit made while this read ran must not be kept over
+        _cache["place_rows"] = (time.monotonic(), rows)
+    return [dict(r) for r in rows]
 
 
 def places() -> PlaceIndex:
@@ -1414,6 +1463,8 @@ def place_row(conn, place_id: int) -> dict | None:
 
 def forget_places() -> None:
     """What is worked out from the places, kept a while: cleared wherever one changes."""
+    _cache["place_edits"] = _cache.get("place_edits", 0) + 1
+    _cache.pop("place_rows", None)
     _cache.pop("place_stays", None)
     _cache.pop("place_nav", None)
     _cache.pop("place_icons", None)
@@ -1685,6 +1736,24 @@ def summary_kwh(r: dict) -> float | None:
     return kwh
 
 
+# A drive's energy, as _finish_drive works it out, for the queries that add drives up in the
+# database: the source's own figure (summary_kwh), else rated range used at what a rated mile
+# cost the car, else the battery's fall (units.drive_kwh). It reads the joins below.
+DRIVE_KWH_SQL = """COALESCE(NULLIF(x.kwh, 0),
+    CASE WHEN NULLIF(f.range_start, -999) IS NOT NULL AND NULLIF(f.range_end, -999) IS NOT NULL AND f.range_start >= f.range_end AND COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi) IS NOT NULL
+         THEN (f.range_start - f.range_end) * COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi)
+         WHEN f.level_start >= f.level_end AND dr.capacity IS NOT NULL THEN dr.capacity * (f.level_start - f.level_end) / 100 END)"""
+# vy: the drive's own year where that year measured enough charges to have a figure, else the
+# all-time one (rated_mile_kwh's rule). Takes one parameter, the time zone.
+DRIVE_KWH_JOINS = """
+    LEFT JOIN cc_trip_facts f ON f.trip_id = t.id
+    LEFT JOIN cc_vehicle_facts vf ON vf.vin = t.vin
+    LEFT JOIN cc_vehicle_year_facts vy ON vy.vin = t.vin AND vy.year = EXTRACT(year FROM t.start_date AT TIME ZONE %s)::int
+    LEFT JOIN drives dr ON dr.vin = t.vin
+    LEFT JOIN cc_trip_extras x ON x.vin = t.vin AND x.start_date = t.start_date
+"""
+
+
 TRIP_SELECT = """
     SELECT t.id, t.start_date, t.destination_date, t.start_odometer, t.destination_odometer,
            t.start_position_latitude, t.start_position_longitude, t.destination_position_latitude, t.destination_position_longitude,
@@ -1810,15 +1879,16 @@ CHARGE_SELECT = """
            c.start_level, c.end_level, c.charging_type::text AS charging_type, l.road, l.city,
            c.session_position_latitude, c.session_position_longitude, c.session_odometer, c.session_charge_type::text AS session_charge_type,
            COALESCE(f.kwh, c.real_charged) AS kwh, COALESCE(f.cost, c.real_cost) AS cost, f.plan AS rate_plan, f.at_home, NULLIF(f.range_added, -999) AS range_added,
-           f.off_peak_kwh, f.part_peak_kwh, f.peak_kwh, f.period_kwh, f.cost_source, f.region, f.rate_month, f.session_fee, f.idle_fee, f.idle_min, f.congestion_fee, c.vin, v.name AS car_name, (m.ref_id IS NOT NULL) AS by_hand,
+           f.off_peak_kwh, f.part_peak_kwh, f.peak_kwh, f.period_kwh, f.cost_source, f.region, f.rate_month, f.session_fee, f.idle_fee, f.idle_min, f.congestion_fee, NULLIF(f.drawn_kwh, -1) AS drawn_kwh, c.vin, v.name AS car_name, (m.ref_id IS NOT NULL) AS by_hand,
            x.status AS src_status, x.solar_kwh AS src_solar_kwh, x.battery_kwh AS src_battery_kwh, x.grid_kwh AS src_grid_kwh, x.battery_sun_frac AS src_sun_frac,
-           x.grid_cost AS src_grid_cost, x.battery_cost AS src_battery_cost, x.approx AS src_approx
+           x.grid_cost AS src_grid_cost, x.battery_cost AS src_battery_cost, x.approx AS src_approx, (est.session_id IS NOT NULL) AS kwh_estimated
     FROM charging_sessions c
     LEFT JOIN cc_manual m ON m.kind = 'charge' AND m.ref_id = c.id
     LEFT JOIN vehicles v ON v.vin = c.vin
     LEFT JOIN locations l ON l.uid = c.location_uid
     LEFT JOIN cc_charge_facts f ON f.session_id = c.id
     LEFT JOIN cc_charge_sources x ON x.session_id = c.id
+    LEFT JOIN cc_charge_estimates est ON est.session_id = c.id
 """
 
 
@@ -1936,6 +2006,7 @@ def fill_missing_facts() -> None:
     """Facts for every finished drive and charge that has none. Runs in the recorder's thread; cheap when nothing is missing."""
     st = current_settings()
     fast = {**settingsform.fast_rates(st), "fee_rules": fees.rules(st)}
+    _cache.pop("place_rows", None)  # prices are written from these: never from a kept copy
     known = places()  # once a pass, not once a charge
     home = lambda lat, lon: is_home(lat, lon, known)  # noqa: E731
     place_of = lambda lat, lon: place_for(lat, lon, known)  # noqa: E731
@@ -2081,6 +2152,16 @@ def tesla_usable(vehicles: list[dict], makes: list) -> bool:
     return any((m or "").lower() == "tesla" and source_of(v) != "history" for v, m in zip(vehicles, makes))
 
 
+def no_tesla() -> bool:
+    """Whether this install has nothing of Tesla's: no car of that make, imported ones included, and no
+    developer app. Settings leaves out what only a Tesla uses."""
+    if tesla_cfg(load=False)["client_id"]:
+        return False
+    vehicles = all_vehicles()
+    makes, _ = car_makes(vehicles, car_identities(vehicles))
+    return not any((m or "").lower() == "tesla" for m in makes)
+
+
 def page(request: Request, name: str, **ctx) -> HTMLResponse:
     # root_path is "/cc" when reached through the tunnel mount, "" on the LAN port.
     vehicles = all_vehicles()
@@ -2157,7 +2238,7 @@ def use_timezone(name: str | None) -> None:
     (like the other pollers) holds its own. Nothing else keeps a copy — checked before this was written, and a
     test now checks that stays true."""
     global TZ  # noqa: PLW0603 - the one place the zone is set
-    TZ = ZoneInfo(name) if settings_mod.valid_zone(name) else ZoneInfo(os.environ.get("TZ", "America/Los_Angeles"))
+    TZ = zonelist.zone(settings_mod.valid_zone(name) or os.environ.get("TZ"))
     register_filters(templates.env, TZ, CLOCK, DATE_ORDER, place_icons=lambda: place_icon_map())
     teslafi.tz = TZ
     teslamate.tz = TZ
@@ -2881,7 +2962,7 @@ def setup_needs_code(request: Request) -> bool:
 def setup_code_command() -> str:
     """The one command that prints the setup code for this install: CC_INSTALL says which (the one container
     sets it; a compose checkout is the default). The compose form names the file so it runs from the checkout root."""
-    if os.environ.get("CC_INSTALL") == "one-container":
+    if one_container():
         return "docker exec carcommand carcommand web python3 setup_code.py"
     return "docker compose -f stack/docker-compose.yml exec web python3 setup_code.py"
 
@@ -2925,6 +3006,11 @@ def setup_save(request: Request, password: str = Form(...), confirm: str = Form(
     return r
 
 
+async def posted(request: Request) -> FormData:
+    """The form for a plain `def` route, which FastAPI runs off the event loop: its queries hold nobody else up."""
+    return await request.form()
+
+
 @site.get("/hello", response_class=HTMLResponse)
 def hello_form(request: Request):
     st = current_settings()
@@ -2934,9 +3020,8 @@ def hello_form(request: Request):
 
 
 @site.post("/hello")
-async def hello_save(request: Request):
+def hello_save(request: Request, form: FormData = Depends(posted)):
     """The first run's three answers. A zone already set is never asked again, and never overwritten from here."""
-    form = await request.form()
     st = current_settings()
     if st.get("timezone") is not None:
         return to_site(request, "/")
@@ -3071,13 +3156,18 @@ def connect_blocked(request: Request) -> HTMLResponse | None:
     return None
 
 
+CONNECT_FIELDS = ("client", "redirect_uri", "state", "code_challenge", "code_challenge_method")
+
+
 def connect_page(request: Request, params: dict, request_params) -> HTMLResponse:
     r = auth_page(
         request,
         "connect.html",
         client=params["client"],
         destination=params["redirect_uri"],
-        fields={k: request_params.get(k, "") for k in ("client", "redirect_uri", "state", "code_challenge", "code_challenge_method")},
+        fields={k: request_params.get(k, "") for k in CONNECT_FIELDS},
+        confirm=owner(request) and not may_change_confirming(request),
+        step=step_ways(request),
     )
     # A browser holds the answer to a form post to the page's form-action, which is this site;
     # the app's own scheme is the one more place this page may send the owner.
@@ -3093,7 +3183,8 @@ def connect_form(request: Request):
     params, problem = connect.check_request(request.query_params, APP_REDIRECTS)
     if problem:
         return connect_refusal(request, "Can't connect that app.", problem)
-    if params["redirect_uri"] in APP_REDIRECTS and (session_ok(session_of(request)) or getattr(request.state, "cf", None)) and (known_app := app_known(params["redirect_uri"], params["client"])):
+    signed = session_ok(session_of(request)) or getattr(request.state, "cf", None)
+    if params["redirect_uri"] in APP_REDIRECTS and signed and owner(request) and (known_app := app_known(params["redirect_uri"], params["client"])):
         # An install that lists an app's redirect trusts that app once someone has allowed it here by hand:
         # after that, someone already signed in is sent straight back to it with a code, and the sign-in sheet
         # just closes. The token still shows in Settings, and Forget there brings the Allow page back.
@@ -3114,6 +3205,12 @@ async def connect_answer(request: Request):
     uri, state = params["redirect_uri"], params["state"]
     if form.get("decision") != "allow":
         return RedirectResponse(connect.redirect_to(uri, error="access_denied", state=state), status_code=303)
+    if not owner(request):
+        return connect_refusal(request, "Can't connect that app.", commands_mod.OWNERS_ONLY, 403)
+    if not may_change_confirming(request):
+        # back to the Allow page, which asks: the parameters are in its address, so confirming reloads it whole
+        asked = {k: form.get(k, "") for k in CONNECT_FIELDS}
+        return RedirectResponse(f"{request.scope.get('root_path', '')}/connect?{urlencode(asked)}", status_code=303)
     share_place = form.get("share_place") == "on"
     await asyncio.to_thread(remember_app, uri, params["client"], share_place)
     return await asyncio.to_thread(issue_code, params, share_place)
@@ -3283,9 +3380,25 @@ def tesla_public_key():
     return Response(tesla_keys.public_pem(pem), media_type="application/x-pem-file")
 
 
+def database_answers() -> bool:
+    """One trivial query, waited for two seconds at most."""
+    try:
+        with db(timeout=2) as conn:
+            conn.execute("SELECT 1")
+        return True
+    except Exception as err:  # noqa: BLE001
+        LOG.warning("database not answering: %s", type(err).__name__)
+        return False
+
+
 @site.get("/health")
 def health():
-    return {"ok": True}
+    """200 while the database answers and the recorder is going round, else 503. The image's healthcheck
+    asks once a minute and needs three failures running, so a database restarting marks nothing."""
+    database, recorder_ok = database_answers(), not recorder.stalled()
+    if database and recorder_ok:
+        return {"ok": True}
+    return JSONResponse({"ok": False, "database": database, "recorder": recorder_ok}, status_code=503)
 
 
 @site.get("/favicon.ico", include_in_schema=False)
@@ -3306,6 +3419,22 @@ def nothing_kept() -> bool:
     return not row or not (row["kept"] if isinstance(row, dict) else row[0])
 
 
+def first_run_sources() -> list[dict]:
+    """What has been added on an install no car has reported to yet (carspage.first_run)."""
+    import carspage
+
+    try:
+        with db() as conn:
+            sources.expire_pending(conn)
+            conn.commit()
+            rows = sources.load(conn, VAULT)
+    except Exception as err:  # noqa: BLE001 - no table yet: nothing added
+        LOG.warning("sources: %s", type(err).__name__)
+        rows = []
+    moved = sources.effective(rows, os.environ)["moved"]
+    return carspage.first_run(rows, [s for s in sources.env_sources(os.environ) if s["kind"] not in moved])
+
+
 @site.get("/", response_class=HTMLResponse)
 def now(request: Request):
     # The site opens on the whole garage: a household with more than one car lands on all of them.
@@ -3314,7 +3443,7 @@ def now(request: Request):
     if car.get("empty"):
         if current_settings().get("timezone") is None and nothing_kept():
             return to_site(request, "/hello")  # first run: the zone, units and currency come before the first look
-        return page(request, "welcome.html", car=car, active="now", connector=connector_down(), install=os.environ.get("CC_INSTALL") or "compose")
+        return page(request, "welcome.html", car=car, active="now", connector=connector_down(), sources=first_run_sources())
     if car.get("garage"):
         cars = []
         for v in all_vehicles():
@@ -4476,8 +4605,7 @@ def last_odometer(vin: str, at: datetime | None = None) -> float | None:
 
 
 @site.post("/charges/manual")
-async def charge_by_hand(request: Request):
-    form = await request.form()
+def charge_by_hand(request: Request, form: FormData = Depends(posted)):
     row = manual.charge_from_form(form, TZ, datetime.now(timezone.utc), place_named(form.get("place")))
     back = f"/charges?vin={form.get('vin', '')}"
     if isinstance(row, str):
@@ -4508,8 +4636,7 @@ def charge_by_hand_remove(request: Request, session_id: int, vin: str = Form("")
 
 
 @site.post("/drives/manual")
-async def drive_by_hand(request: Request):
-    form = await request.form()
+def drive_by_hand(request: Request, form: FormData = Depends(posted)):
     vin = (form.get("vin") or "").strip()
     row = manual.drive_from_form(
         form, TZ, datetime.now(timezone.utc), place_named(form.get("from_place")), place_named(form.get("to_place")), last_odometer(vin, manual.parse_local(form.get("start"), TZ)) if vin else None
@@ -5872,9 +5999,8 @@ def software_rows(vin: str) -> list[dict]:
 
 
 @site.post("/software/add")
-async def software_add(request: Request):
+def software_add(request: Request, form: FormData = Depends(posted)):
     """A version the logger missed (the car updated while nothing was watching), dated by hand."""
-    form = await request.form()
     vin = (form.get("vin") or "").strip()
     version = (form.get("version") or "").strip()[:40]
     when = manual.parse_local(form.get("seen_on") or "", TZ)
@@ -5946,6 +6072,8 @@ def set_hidden(kind: str, ref_id: int, hidden: bool) -> None:
             conn.execute("INSERT INTO cc_hidden (kind, ref_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (kind, ref_id))
         else:
             conn.execute("DELETE FROM cc_hidden WHERE kind = %s AND ref_id = %s", (kind, ref_id))
+        if kind == "drive":  # the car's recent Wh/mi counts the drives the lists show: work it out again at the next pass
+            conn.execute("UPDATE cc_vehicle_facts SET recent_updated_at = NULL WHERE vin = (SELECT vin FROM trips WHERE id = %s)", (ref_id,))
         conn.commit()
     _cache.pop("today", None)
 
@@ -6108,8 +6236,7 @@ def drives_light_named(since: datetime | None) -> list[dict]:
 
 
 @site.post("/tags/rules")
-async def auto_tag_add(request: Request):
-    form = await request.form()
+def auto_tag_add(request: Request, form: FormData = Depends(posted)):
     tag = (form.get("tag") or "").strip()[:40]
     frm, to = (form.get("from_name") or "").strip()[:80], (form.get("to_name") or "").strip()[:80]
     if tag and (frm or to):
@@ -6241,8 +6368,7 @@ def tire_set_rows(vins: list[str]) -> list[dict]:
 
 
 @site.post("/service/tires")
-async def tire_set_add(request: Request):
-    form = await request.form()
+def tire_set_add(request: Request, form: FormData = Depends(posted)):
     vin = (form.get("vin") or "").strip()
     name = (form.get("name") or "").strip()[:80]
     fitted = parse_day(form.get("fitted_on"))
@@ -6273,8 +6399,7 @@ def tread_log(vins: list[str]) -> list[dict]:
 
 
 @site.post("/service/tread")
-async def tread_add(request: Request):
-    form = await request.form()
+def tread_add(request: Request, form: FormData = Depends(posted)):
     vin = (form.get("vin") or "").strip()
     try:
         measured_on = date.fromisoformat((form.get("measured_on") or "").strip())
@@ -6297,8 +6422,7 @@ async def tread_add(request: Request):
 
 
 @site.post("/service/tread/{item_id}/delete")
-async def tread_delete(request: Request, item_id: int):
-    form = await request.form()
+def tread_delete(request: Request, item_id: int, form: FormData = Depends(posted)):
     with db() as conn:
         conn.execute("DELETE FROM cc_tread WHERE id = %s", (item_id,))
         conn.commit()
@@ -6449,7 +6573,7 @@ def settings_render(request: Request, section: str, **extra) -> HTMLResponse:
     if section == "energy":  # the Powerwall is the Tesla account's: it lives under Cars and sources
         ctx.update(active="settings-cars", back=("/settings/cars", "Cars and sources"))
     if section == "cars":
-        ctx.update(capacities=capacities(), data_checks=data_checks())
+        ctx.update(capacities=capacities(), data_checks=data_checks(), connector_cmd=connector_start())
         made = {c["vin"]: c["make"] for c in ctx["capacities"]}
         try:
             with db() as conn:
@@ -6501,7 +6625,7 @@ def settings_render(request: Request, section: str, **extra) -> HTMLResponse:
     elif section == "money" and extra.get("step"):
         ctx.update(plan=st.get("rate_plan"), finder=urdb_settings(), label="Find my plan", back=("/settings/money" + _vin_q(request), "Money"), bill_keys=billread.query_keys())
     elif section == "money":
-        ctx.update(planview.money_context(st.get("rate_plan")), rates=rates_settings(), finder=urdb_settings(), plan_check=plan_check_shown(st.get("rate_plan")))
+        ctx.update(planview.money_context(st.get("rate_plan")), no_tesla=no_tesla(), rates=rates_settings(), finder=urdb_settings(), plan_check=plan_check_shown(st.get("rate_plan")))
     elif section == "alerts":
         vehicles = all_vehicles()
         makes, live = car_makes(vehicles, car_identities(vehicles))
@@ -6511,6 +6635,7 @@ def settings_render(request: Request, section: str, **extra) -> HTMLResponse:
     elif section == "look":
         ctx.update(zone_groups=zonelist.with_current(st.get("timezone") or TZ.key), tz_key=TZ.key, tz_default=os.environ.get("TZ", "America/Los_Angeles"))
     elif section == "maps":
+        ctx.update(one_container=one_container())
         status = MAPS.status()
         regions = [
             {**r, "label": region_name(r), "why": region_reason(r.get("reason")), "mb": round((r.get("bytes") or 0) / 1e6), "added_dt": _iso(r.get("added")), "refreshed_dt": _iso(r.get("refreshed"))}
@@ -6800,6 +6925,8 @@ async def token_place(request: Request, token_hash: str):
     is not a session, and no /api/ path does this."""
     form = await request.form()
     share = form.get("share_place") == "on"
+    if share and not (TOKENS.get(token_hash) or {}).get("share_place") and not may_change_confirming(request):
+        return confirm_first(request, "access", "Confirm it's you, then turn sharing on again.")
 
     def save() -> bool:
         with db() as conn:
@@ -7183,7 +7310,7 @@ async def source_add(request: Request):
         return refuse(409, f"Nothing secret can be saved yet: {VAULT.problem}. Run make secret-key on the host, then restart the site.")
     if kind in ("lucid", "carconnectivity") and not await asyncio.to_thread(connector_answers):
         # Saved anyway, the account would sit on "Signing in…" until someone removed it.
-        return refuse(409, NEEDS_CONNECTOR)
+        return refuse(409, f"CarConnectivity is not running, so nothing was saved. Start it: {connector_start()}")
     if kind == "lucid":
         # The connector container signs in (it carries the Lucid library) and keeps only the
         # token Lucid gives back; until then the e-mail and password wait here, sealed.
@@ -7231,7 +7358,9 @@ def _name_places() -> int:
     import discover
 
     with db_plain() as conn:
-        return discover.discover(conn, 3, False, url=discover.resolve_url(conn))
+        found = discover.discover(conn, 3, False, url=discover.resolve_url(conn))
+    forget_places()
+    return found
 
 
 def _saved_teslamate_url() -> str | None:
@@ -7881,10 +8010,15 @@ def reload_passkeys(conn) -> None:
 
 def security_alert(request: Request, text: str) -> None:
     """A passkey or PIN event on every channel set up for sign-ins: what, from where, when. Sent off the request."""
+    background(recorder.notify, alert_line(request, text), "login")
+
+
+def alert_line(request: Request, text: str) -> str:
+    """`text` with where the request came from and when."""
     agent = devices.browser(request.headers.get("user-agent"))
     where = devices.where(seen_from(request)) or "an unknown address"
     line = f"{text} From {where} at {clockfmt.text(datetime.now(TZ), '%b %-d, %-I:%M %p')}" + (f" · {agent}" if agent else "") + "."
-    background(recorder.notify, line, "login")
+    return line
 
 
 def background(fn, *args) -> None:
@@ -7989,6 +8123,7 @@ def run_command(
         return 400, {"ok": False, "said": f"{err}{off}"}
     if vin not in {v["vin"] for v in all_vehicles()}:
         return 404, {"ok": False, "said": "No such car."}
+    forget_garage()
     car = live_vehicle(vin)
     if how and cmd.tier >= 3:
         source = f"{source} · {how}"
@@ -8061,6 +8196,7 @@ def run_command(
             conn.commit()
     except Exception as err:  # noqa: BLE001 - the command went (or not) either way; the log line says so
         LOG.warning("command log: %s", type(err).__name__)
+    forget_garage()
     if ok and way == "tesla" and cmd.key in tesla_cmd.SCHEDULE_KEYS:
         background(read_schedules, vin)  # the card says what the car now holds
     if ok and EXPECTED.note(vin, cmd.key, arg, car, datetime.now(timezone.utc)):
@@ -8193,7 +8329,7 @@ async def api_car_command(request: Request, vin: str):
 async def command_step_up(request: Request, password: str = Form("")):
     """The PIN or the password again, for the next two minutes of tier 3 commands from this browser."""
     key, now = sign_in_key(request), time.time()
-    held = FAILURES.wait(key, now)
+    held = FAILURES.wait(key, now, known_device(request))  # strangers tripping the shared count do not hold back a browser seen before
     if held > 0:
         return JSONResponse({"ok": False, "said": f"Too many tries. Wait {int(held) + 1} seconds."}, status_code=429)
     if not step_who(request) or not (AUTH["pin"] or AUTH["password"]):
@@ -8349,103 +8485,6 @@ async def command_pin_set(request: Request, pin: str = Form(""), confirm: str = 
     return access_answer(request, "pin" if stored else "pin-off")
 
 
-# ---- The command check: one Lucid command at a time from a page, someone at the car saying what it did.
-
-
-def check_tree(vin: str) -> dict | None:
-    """The car's tree as the connector holds it now: a fresh read, so the page shows what a command did."""
-    try:
-        r = httpx.get(f"{REST_URL}/garage/{vin}", headers={"Authorization": f"Basic {REST_AUTH}"}, timeout=20)
-        return r.json() if r.status_code < 300 else None
-    except (httpx.HTTPError, ValueError):
-        return None
-
-
-def check_kept(vin: str) -> dict:
-    try:
-        return json.loads(state_get(f"command_check:{vin}") or "{}")
-    except ValueError:
-        return {}
-
-
-def check_car(vin: str) -> dict | None:
-    return next((v for v in all_vehicles() if v["vin"] == vin and v.get("live")), None)
-
-
-@site.get("/check/{vin}", response_class=HTMLResponse)
-def command_check_page(request: Request, vin: str):
-    car = check_car(vin)
-    if car is None:
-        raise HTTPException(404)
-    now = commandcheck.readings(check_tree(vin))
-    return page(request, "commandcheck.html", car=pick(request), check_car=car, steps=commandcheck.STEPS, now=now, kept=check_kept(vin), left_out=commandcheck.LEFT_OUT)
-
-
-@site.get("/check/{vin}/read")
-def command_check_read(vin: str):
-    if check_car(vin) is None:
-        raise HTTPException(404)
-    return JSONResponse(commandcheck.readings(check_tree(vin)), headers={"Cache-Control": "no-store"})
-
-
-@site.post("/check/{vin}/send")
-async def command_check_send(request: Request, vin: str):
-    """One step tried or put back. Refused while the car moves; logged with every other command."""
-    body = await request.json()
-    step = commandcheck.BY_KEY.get(str(body.get("step")))
-    which = str(body.get("which"))
-    if check_car(vin) is None or step is None or which not in ("do", "undo"):
-        raise HTTPException(404)
-    tree = await asyncio.to_thread(check_tree, vin)
-    if tree is None:
-        return JSONResponse({"ok": False, "said": "The connector isn't answering."}, status_code=503)
-    if commandcheck.moving(tree):
-        return JSONResponse({"ok": False, "said": "The car is moving. Parked only."}, status_code=409)
-    kept = check_kept(vin)
-    row = kept.get(step.key) or {}
-    if which == "do":
-        row["before"] = commandcheck.read(tree, step.read)
-    if which == "undo" and step.settle and row.get("sent_do"):
-        left = step.settle - (datetime.now(timezone.utc) - datetime.fromisoformat(row["sent_do"])).total_seconds()
-        if left > 0:
-            return JSONResponse({"ok": False, "said": f"Still moving. Put back in {int(left) + 1} s."}, status_code=409)
-    try:
-        value = commandcheck.value_for(step, which, row.get("before"))
-    except ValueError as err:
-        return JSONResponse({"ok": False, "said": str(err).capitalize() + "."}, status_code=409)
-    t0 = time.monotonic()
-    try:
-        r = await asyncio.to_thread(httpx.request, step.method, f"{REST_URL}/garage/{vin}/{step.path}", headers={"Authorization": f"Basic {REST_AUTH}"}, json={"value": value}, timeout=90)
-        ok, detail = r.status_code < 300, None if r.status_code < 300 else f"HTTP {r.status_code}: {r.text[:200]}"
-    except httpx.HTTPError as err:
-        ok, detail = False, f"The connector isn't answering ({type(err).__name__})."
-    ms = int((time.monotonic() - t0) * 1000)
-    row["sent_" + which] = datetime.now(timezone.utc).isoformat()
-    kept[step.key] = row
-    state_set(f"command_check:{vin}", json.dumps(kept))
-    with db() as conn:
-        arg = value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-        commands_mod.log(conn, vin, f"check {step.key} {which} {value}"[:40], arg, 1, command_source(request), seen_from(request), ok, detail, ms)
-        conn.commit()
-    return JSONResponse({"ok": ok, "said": f"Sent {value!s}." if ok else detail, "value": value}, headers={"Cache-Control": "no-store"})
-
-
-@site.post("/check/{vin}/verdict")
-async def command_check_verdict(request: Request, vin: str):
-    body = await request.json()
-    step, verdict = commandcheck.BY_KEY.get(str(body.get("step"))), str(body.get("verdict"))
-    if check_car(vin) is None or step is None or verdict not in commandcheck.VERDICTS + ("",):
-        raise HTTPException(404)
-    kept = check_kept(vin)
-    row = kept.get(step.key) or {}
-    if verdict:  # "" saves the note alone
-        row["verdict"] = verdict
-    row["note"] = str(body.get("note") or "")[:300]
-    kept[step.key] = row
-    state_set(f"command_check:{vin}", json.dumps(kept))
-    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
-
-
 @site.get("/cars/{vin}/commands", response_class=HTMLResponse)
 def car_command_log(request: Request, vin: str):
     """The car's command log, drawn when the Now card's Log is opened (never on the page's load)."""
@@ -8482,6 +8521,7 @@ def commands_context() -> dict:
     scope = tesla_command_scope() if any(c["way"] == "tesla" for c in cars) else None
     return {
         "cmd_cars": cars,
+        "no_tesla": no_tesla(),
         "cmd_signed": command_signed(),
         "cmd_lock_offer": not (PASSKEYS or AUTH["pin"]),  # nothing but the password confirms yet: offer a passkey or PIN
         "cmd_proxy": bool(TESLA_PROXY_URL),
@@ -8494,6 +8534,7 @@ def commands_context() -> dict:
 
 def hold_car(vin: str) -> dict | None:
     """The car as /api/now has it, for the charging hold; None when it cannot be read."""
+    forget_garage()  # a charge is paused on what the car says now
     try:
         return live_vehicle(vin)
     except Exception as err:  # noqa: BLE001 - the next minute asks again
@@ -8584,11 +8625,10 @@ async def tesla_register_do() -> tuple[int, str | None]:
 
 
 @site.post("/settings/sources/tesla/app")
-async def tesla_app_save(request: Request):
+def tesla_app_save(request: Request, form: FormData = Depends(posted)):
     """Step 1: the app's Client ID, secret and domain, sealed like a source's token and used from the next request on, with no restart."""
     if not VAULT.ready:
         return tesla_render(request, 409, tesla_error=f"Nothing secret can be kept yet: {VAULT.problem}.")
-    form = await request.form()
     values, problem = teslaapp.read_form(form, tesla_entered(), tesla_env())
     if problem:
         return tesla_render(request, 400, tesla_error=problem)
@@ -8997,8 +9037,9 @@ async def source_test(request: Request, source_id: int):
 
 
 @site.post("/settings/sources/{source_id}/remove")
-async def source_remove(request: Request, source_id: int):
-    form = await request.form()
+def source_remove(request: Request, source_id: int, form: FormData = Depends(posted)):
+    if not may_change_confirming(request):
+        return confirm_first(request, "cars", "Confirm it's you, then remove the source again.")
     row = _source(source_id)
     with db() as conn:
         if row["kind"] == "carconnectivity":
@@ -9016,9 +9057,8 @@ async def source_remove(request: Request, source_id: int):
 
 
 @site.post("/settings/sources/{source_id}/cars")
-async def source_cars(request: Request, source_id: int):
+def source_cars(request: Request, source_id: int, form: FormData = Depends(posted)):
     """Which of a TeslaMate database's cars to follow."""
-    form = await request.form()
     row = _source(source_id)
     chosen = [k[len("vin_") :] for k in form if k.startswith("vin_") and form.get(k) == "on"]
     with db() as conn:
@@ -9078,7 +9118,7 @@ def rates_settings() -> dict:
 
 
 @site.post("/settings/money/averages")
-async def rates_refresh(request: Request):
+def rates_refresh(request: Request):
     """Settings' "Update now": the background worker downloads the averages file on its
     next pass; the page does not wait for it."""
     rates_worker.request()
@@ -9090,8 +9130,7 @@ def _maps_redirect(request: Request, saved: str = "1") -> RedirectResponse:
 
 
 @site.post("/settings/maps/regions/add")
-async def maps_region_add(request: Request):
-    form = await request.form()
+def maps_region_add(request: Request, form: FormData = Depends(posted)):
     region_id = (form.get("id") or "").strip()
     if not valid_region_id(region_id):
         raise HTTPException(400, "Not a valid region id.")
@@ -9100,8 +9139,7 @@ async def maps_region_add(request: Request):
 
 
 @site.post("/settings/maps/regions/remove")
-async def maps_region_remove(request: Request):
-    form = await request.form()
+def maps_region_remove(request: Request, form: FormData = Depends(posted)):
     region_id = (form.get("id") or "").strip()
     if not valid_region_id(region_id):
         raise HTTPException(400, "Not a valid region id.")
@@ -9110,8 +9148,7 @@ async def maps_region_remove(request: Request):
 
 
 @site.post("/settings/maps/service")
-async def maps_service(request: Request):
-    form = await request.form()
+def maps_service(request: Request, form: FormData = Depends(posted)):
     kw: dict = {"auto": form.get("auto") == "on"}
     if form.get("refresh") in ("monthly", "quarterly", "off"):
         kw["refresh"] = form.get("refresh")
@@ -9188,7 +9225,10 @@ def ha_view(error: str | None = None, brief: bool = False) -> dict:
 
 @site.post("/settings/alerts/ha/start")
 async def ha_start(request: Request):
-    """Out to Home Assistant's own sign-in. This site's address is the client id: nothing to register."""
+    """Out to Home Assistant's own sign-in. This site's address is the client id: nothing to register.
+    An owner, confirmed: what is linked here opens a door to the house."""
+    if not may_change_confirming(request):
+        return confirm_first(request, "data", "Confirm it's you, then connect again.")
     form = await request.form()
     try:
         ha = garagedoor.ha_url(str(form.get("url") or ""))
@@ -9197,7 +9237,7 @@ async def ha_start(request: Request):
         # the address goes back with the error, so a typo is fixed rather than typed again
         return RedirectResponse(f"{request.scope.get('root_path', '')}/settings/data?{urlencode({'ha_error': str(err), 'ha_url': str(form.get('url') or '')[:200]})}#ha", status_code=303)
     state = secrets.token_urlsafe(24)
-    state_set(HA_STATE_KEY, f"{state} {int(time.time())} {ha}")
+    state_set(HA_STATE_KEY, f"{state} {int(time.time())} {ha} {ha_starter(request)}")
     origin = site_origin(request)
     out = garagedoor.authorize_url(ha, origin + "/", origin + "/settings/alerts/ha/callback", state)
     # Not a redirect: the site's form-action 'self' covers a form's redirects too, and the browser
@@ -9206,15 +9246,21 @@ async def ha_start(request: Request):
     return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 
+def ha_starter(request: Request) -> str:
+    """Who began a Home Assistant sign-in, as kept with its state: only they may finish it."""
+    return auth.token_hash(step_who(request) or "")
+
+
 @site.get("/settings/alerts/ha/callback")
 async def ha_callback(request: Request, code: str = "", state: str = ""):
-    """Back from Home Assistant: the state must be ours, once, within ten minutes."""
+    """Back from Home Assistant: the state must be ours, once, within ten minutes, and brought back by the owner
+    who began it. That start was confirmed; a sign-in at Home Assistant can outlast the two minutes."""
     back = f"{request.scope.get('root_path', '')}/settings/data"
     kept = (state_get(HA_STATE_KEY) or "").split()
     if kept:
         state_set(HA_STATE_KEY, "")
     try:
-        fresh = len(kept) == 3 and bool(state) and secrets.compare_digest(kept[0], state) and time.time() - int(kept[1]) < HA_STATE_MAX_S
+        fresh = len(kept) == 4 and owner(request) and kept[3] == ha_starter(request) and bool(state) and secrets.compare_digest(kept[0], state) and time.time() - int(kept[1]) < HA_STATE_MAX_S
     except ValueError:
         fresh = False
     if not fresh or not code:
@@ -9228,8 +9274,9 @@ async def ha_callback(request: Request, code: str = "", state: str = ""):
             raise garagedoor.LinkError("Home Assistant sent no refresh token.")
         states = await asyncio.to_thread(garagedoor.get_json, "/api/states", ha, body["access_token"])
         found = garagedoor.doors(states)
-        entity = next((d["id"] for d in found), None)  # the first garage door; the row lets the owner pick another
         with db() as conn:
+            # a door already chosen stays chosen: linking again never points the site at another one
+            entity = (garagedoor.stored(conn) or {}).get("entity") or next((d["id"] for d in found), None)
             kept_link = garagedoor.save(conn, VAULT, ha, origin + "/", body["refresh_token"], entity)
             conn.commit()
     except garagedoor.LinkError as err:
@@ -9342,10 +9389,11 @@ def channel_page(request: Request, kind: str, ok: bool, text: str, status: int =
 
 
 @site.post("/settings/alerts/channel/{kind}/add")
-async def channel_add(request: Request, kind: str):
+def channel_add(request: Request, kind: str, form: FormData = Depends(posted)):
     if kind not in alertchans.FIELDS:
         raise HTTPException(404, "No such channel.")
-    form = await request.form()
+    if not may_change_confirming(request):  # a channel hears where the cars are
+        return confirm_first(request, "alerts", "Confirm it's you, then add the channel again.")
     if kind in recorder.channels():
         return channel_page(request, kind, False, "Already set up.", 409)
     try:
@@ -9383,11 +9431,16 @@ async def channel_test(request: Request, kind: str):
 
 
 @site.post("/settings/alerts/channel/{kind}/remove")
-async def channel_remove(request: Request, kind: str):
+def channel_remove(request: Request, kind: str):
     if kind not in alertchans.FIELDS:
         raise HTTPException(404, "No such channel.")
     if kind in recorder.env_confs():
         return channel_page(request, kind, False, "Set in .env: remove it there.", 409)
+    if not may_change_confirming(request):
+        return confirm_first(request, "alerts", "Confirm it's you, then remove the channel again.")
+    if kind in recorder.stored:
+        # raised while the channel is still there, so it hears of its own removal; on every channel, no switch mutes it
+        recorder.notify(alert_line(request, f"The {kind} alert channel was removed."), notify_mod.ACCESS_KIND)
     with db() as conn:
         alertchans.forget(conn, kind)
         conn.commit()
@@ -9419,6 +9472,8 @@ async def ha_close(request: Request):
     mode = str(form.get("mode") or "off")
     if mode not in garageclose.MODES:
         raise HTTPException(400, "No such mode.")
+    if mode == "close" and garage_close_mode() != "close" and not may_change_confirming(request):
+        return confirm_first(request, "alerts", "Confirm it's you, then set the garage to close again.")  # it moves a door
     if mode == "close" and not garagedoor.configured():
         return RedirectResponse(f"{request.scope.get('root_path', '')}/settings/alerts?{urlencode({'ha_error': 'Connect Home Assistant first: it closes the door.'})}#ha", status_code=303)
     state_set(GARAGE_CLOSE_KEY, json.dumps({"mode": mode}))
@@ -9621,7 +9676,7 @@ def garage_fire(vin: str, name: str, now: datetime | None = None) -> None:
         garage_start(vin, name, now, "timer")
 
 
-def garage_watch_camera(vin: str, name: str, go: datetime, seconds: float, post=None, collect: bool = False) -> None:
+def garage_watch_camera(vin: str, name: str, go: datetime, seconds: float, post=None, collect: bool = False, kind: bool = False) -> None:
     """Ask the driveway watcher to look until the car shows or the window closes; the car it sees
     moving into view, while this trip is still on, starts the door. Seeing nothing, or a watcher
     that cannot look, opens nothing. `collect`: another car of the house coming home, watched only
@@ -9629,11 +9684,19 @@ def garage_watch_camera(vin: str, name: str, go: datetime, seconds: float, post=
     post = post or httpx.post
     try:
         street_after = max(0.0, (go - datetime.now(timezone.utc)).total_seconds() - STREET_EARLY_S)
-        answer = post(f"{DRIVEWAY_URL}/watch", json={"seconds": seconds, "car": name, "street_after": street_after}, timeout=seconds + 45).json()
+        answer = post(f"{DRIVEWAY_URL}/watch", json={"seconds": seconds, "car": name, "street_after": street_after, "kind": kind}, timeout=seconds + 45).json()
     except Exception as err:  # noqa: BLE001
         answer = {"seen": False, "why": f"{type(err).__name__}", "frames": 0}
     now = datetime.now(timezone.utc)
-    garage_note({"at": now, "kind": "camera", **({"car": name, "collect": True} if collect else {}), **{k: answer.get(k) for k in ("seen", "why", "frames", "fps", "parked", "on")}})
+    garage_note(
+        {
+            "at": now,
+            "kind": "camera",
+            "like": answer.get("kind"),
+            **({"car": name, "collect": True} if collect else {}),
+            **{k: answer.get(k) for k in ("seen", "why", "frames", "fps", "parked", "on")},
+        }
+    )
     trip = APPROACH.trips.get(vin)
     if collect:
         if trip and trip.go == go:
@@ -9693,7 +9756,7 @@ def garage_arrival(car: dict, now: datetime | None = None) -> None:
                 # from now until well after the car should be in: the camera picks the moment
                 # a learned stop on the way (a light, the neighbourhood's entrance) can hold the car a couple of minutes
                 seconds = (info["go"] - now).total_seconds() + APPROACH.door + APPROACH.aim + (STOP_WAIT_S if info.get("stop_m") else 60)
-                threading.Thread(target=garage_watch_camera, args=(vin, name, info["go"], min(WATCH_MAX_S, seconds)), daemon=True).start()
+                threading.Thread(target=garage_watch_camera, args=(vin, name, info["go"], min(WATCH_MAX_S, seconds)), kwargs={"kind": watch_kind(car)}, daemon=True).start()
             else:
                 garage_fire_later(vin, name, info["go"])
         elif kind == "cancel":
@@ -9795,49 +9858,96 @@ def garage_departure_tick(now: datetime | None = None) -> None:
     vin = cached("garage_open_cfg", 30, garage_open_config)["vin"]
     if mode == "off" or not DRIVEWAY_URL or not vin or not garagedoor.configured() or not garage_live():
         return
-    car = shared_states(None, False).get(vin) or {}
+    states = shared_states(None, False)
+    car = states.get(vin) or {}
     if reach.stale_drive(car):
         car = {}  # out of reach: its stale Driving is not the car pulling out
+    # another car of the house pulling out of the drive is not this one (garageclose: only this car closes it)
+    others = any(c.get("at_home") and not reach.stale_drive(c) and (c.get("status") == "Driving" or (c.get("speed_mph") or 0) > 0) for v, c in states.items() if v != vin and isinstance(c, dict))
     door = garagedoor.READER.read()
     now = now or garage_now()
     name = car.get("name") or "The car"
-    events = DEPARTURE.step(door and door["state"], car.get("status"), car.get("at_home"), now, locked=car.get("locked"), doors_open=car.get("doors_open"), speed=car.get("speed_mph"))
+    garage_check_close(door, now)
+    events = DEPARTURE.step(
+        door and door["state"], car.get("status"), car.get("at_home"), now, locked=car.get("locked"), doors_open=car.get("doors_open"), speed=car.get("speed_mph"), others_moving=others
+    )
     for kind, info in events:
         if kind == "watch":
-            threading.Thread(target=garage_watch_leaving, args=(vin, name, info["seconds"]), daemon=True).start()
+            threading.Thread(target=garage_watch_leaving, args=(vin, name, info["seconds"]), kwargs={"kind": watch_kind(car)}, daemon=True).start()
         elif kind == "stop":
             threading.Thread(target=lambda: httpx.post(f"{DRIVEWAY_URL}/stop", timeout=5), daemon=True).start()
         elif kind == "close":
-            # behind this car when it had shown life; any other pull-out closes it too, said plainly
-            DEPARTURE.did = garage_close(vin, name if info.get("car") else "a car", info["people"], now)
+            DEPARTURE.did = garage_close(vin, name, info["people"], now)
+        elif kind == "other":
+            why = "another car reported moving" if info["theirs"] else f"{name} did not report moving"
+            garage_note({"at": now, "kind": "another", "mode": mode, "did": f"a car left that was not {name} ({why}); still watching"})
         else:
             garage_note({"at": now, "kind": "departure", "mode": mode, **info})
 
 
-def garage_watch_leaving(vin: str, name: str, seconds: float, post=None) -> None:
+def watch_kind(car: dict) -> bool:
+    """Whether the driveway watcher should score the car it sees for its kind: its kind model is of the
+    Lucid Gravity (DATA/match/kind.onnx), so only for that car."""
+    return "gravity" in str(car.get("model") or "").lower()
+
+
+def garage_watch_leaving(vin: str, name: str, seconds: float, post=None, kind: bool = False) -> None:
     """The camera watching for a vehicle going out, as long as the car's signals ask (a watch that
     times out asks again at once). What it saw is handed to the tick, which closes the door (or,
-    watching, notes it would) only when the car also reports moving."""
+    watching, notes it would) when the car also reports moving or going, or the camera says it is
+    the car's kind (garageclose)."""
     post = post or httpx.post
     try:
         while True:
             try:
-                answer = post(f"{DRIVEWAY_URL}/watch", json={"seconds": seconds, "car": name, "leaving": True}, timeout=seconds + 45).json()
+                answer = post(f"{DRIVEWAY_URL}/watch", json={"seconds": seconds, "car": name, "leaving": True, "kind": kind}, timeout=seconds + 45).json()
             except Exception as err:  # noqa: BLE001 - a camera that cannot look closes nothing
                 answer = {"seen": False, "why": type(err).__name__, "frames": 0}
             now = garage_now()
             if answer.get("why") == "busy":
                 time.sleep(DEPARTURE_TICK_S)  # an arrival watch is running: the next tick asks again
                 return
-            garage_note({"at": now, "kind": "camera", "out": True, **{k: answer.get(k) for k in ("seen", "why", "frames", "fps", "parked", "people")}})
+            garage_note({"at": now, "kind": "camera", "out": True, "like": answer.get("kind"), **{k: answer.get(k) for k in ("seen", "why", "frames", "fps", "parked", "people")}})
             if answer.get("seen") and answer.get("leaving") and DEPARTURE.door != "closed":
-                DEPARTURE.sighted(now, int(answer.get("people") or 0))
+                DEPARTURE.sighted(now, int(answer.get("people") or 0), answer.get("kind"))
                 DEPARTURE_NOW.set()
             seconds = DEPARTURE.wanted(now) if answer.get("why") == "timed out" else 0.0
             if not seconds:
                 return
     finally:
         DEPARTURE.watching = False
+
+
+CLOSE_CHECK_S = 45  # the opener's own timeout is about 15 s, a full run about 15 more: a door not closed by then did not
+DOOR_STUCK_S = 60  # "opening" or "closing" this old is a door stopped part way (11-25: "closing" for 19 minutes)
+CLOSE_STALE_S = 600  # a close last looked at longer ago than this is dropped unsaid
+CLOSE_SENT: dict = {}  # {"at", "vin", "name"}: a close sent, until the door reads closed or the alert goes
+
+
+def door_stuck(door: dict, now: datetime) -> bool:
+    """A door Home Assistant still calls moving long after it should have stopped: open, for closing it."""
+    since = door.get("since")
+    return door["state"] in ("opening", "closing") and since is not None and (now - since).total_seconds() > DOOR_STUCK_S
+
+
+def garage_check_close(door: dict | None, now: datetime) -> None:
+    """A close sent is checked: the door reading closed ends it; still not closed CLOSE_CHECK_S on, the
+    owner hears (11-25 11:11: the opener timed out, Home Assistant read "closing" and nobody knew)."""
+    sent = dict(CLOSE_SENT)
+    if not sent:
+        return
+    if door and door["state"] == "closed":
+        CLOSE_SENT.clear()
+        return
+    age = (now - sent["at"]).total_seconds()
+    if age < CLOSE_CHECK_S:
+        return
+    CLOSE_SENT.clear()
+    if age > CLOSE_STALE_S:
+        return  # not looked at in time (the garage switched off, the door unread): today's door says nothing of that close
+    state = door["state"] if door else "nothing"
+    garage_note({"at": now, "kind": "close", "mode": "close", "did": f"did not close: the door reads {state} {CLOSE_CHECK_S} s on"})
+    recorder.notify(f"The garage did not close behind {sent['name']}: it reads {state}.", "garage_open", sent["vin"])
 
 
 def garage_close(vin: str, name: str, people: int, now: datetime) -> str:
@@ -9855,12 +9965,13 @@ def garage_close(vin: str, name: str, people: int, now: datetime) -> str:
     else:
         garagedoor.READER.at = -1e9
         door = garagedoor.READER.read()
-        if not door or door["state"] != "open":
+        if not door or not (door["state"] == "open" or door_stuck(door, now)):
             did = f"left alone: the door reads {door['state'] if door else 'nothing'}"
         else:
             try:
                 garagedoor.close_cover()
                 garagedoor.READER.at = -1e9
+                CLOSE_SENT.update({"at": now, "vin": vin, "name": name})
                 did = "closed the door"
                 recorder.notify(f"Closing the garage behind {name}.", "garage_open", vin)
             except Exception as err:  # noqa: BLE001 - the left-open alert is the backstop
@@ -9908,10 +10019,9 @@ def load_esri_key() -> None:
 
 
 @site.post("/settings/maps/esri-key")
-async def esri_key(request: Request):
+def esri_key(request: Request, form: FormData = Depends(posted)):
     """Keep, or forget, the ArcGIS API key the satellite tiles need. Sealed; only its last four are shown.
     Forgetting it switches satellite off with it."""
-    form = await request.form()
     if form.get("remove"):
         with db() as conn:
             esrikey.forget_key(conn)
@@ -9935,15 +10045,14 @@ async def esri_key(request: Request):
 
 
 @site.post("/settings/maps/retry")
-async def maps_retry(request: Request):
+def maps_retry(request: Request):
     MAPS.retry()
     return _maps_redirect(request)
 
 
 @site.post("/settings/maps/offer")
-async def maps_offer(request: Request):
+def maps_offer(request: Request, form: FormData = Depends(posted)):
     """The one-time offer of map backgrounds and place names (mapsoffer.py): either answer is kept and it is not asked again."""
-    form = await request.form()
     values = mapsoffer.answer(form.get("answer"))
     if values is None:
         raise HTTPException(400, "Answer on or no.")
@@ -9955,11 +10064,10 @@ async def maps_offer(request: Request):
 
 
 @site.post("/settings/{section}")
-async def settings_save(request: Request, section: str):
+def settings_save(request: Request, section: str, form: FormData = Depends(posted)):
     """Save one section: only the settings it owns, only the fields its page showed."""
     if section not in settingsform.LABELS or section == "access":
         raise HTTPException(404, "No such settings page.")
-    form = await request.form()
     was = current_settings()
     values = settingsform.parse(section, form, was, channels=recorder.channels(), kinds=notify_mod.KINDS)
     if section == "commands":
@@ -10003,15 +10111,14 @@ async def settings_save(request: Request, section: str):
 
 
 @site.post("/settings/cars/{vin}/name")
-async def car_rename(request: Request, vin: str):
+def car_rename(request: Request, vin: str, form: FormData = Depends(posted)):
     """Show a car under a name of the owner's own; blank goes back to its source's. The source is never changed."""
     car = next((v for v in all_vehicles() if v["vin"] == vin), None)
     if car is None:
         raise HTTPException(404, "No such car.")
-    form = await request.form()
     names = {k: v for k, v in (current_settings().get("car_names") or {}).items() if k != vin}
     # the field opens holding the name shown; saved unchanged, or as the source's own, it is no rename
-    if (name := carnames.clean(form.get("name"))) and name != (car.get("source_name") or car["name"]):
+    if (name := carnames.without_tail(carnames.clean(form.get("name")), vin)) and name != (car.get("source_name") or car["name"]):
         names[vin] = name
     with db() as conn:
         settings_mod.save(conn, "car_names", names)
@@ -10475,7 +10582,7 @@ async def urdb_use(request: Request):
 
 
 @site.post("/settings/money/plan/clear")
-async def home_plan_clear(request: Request):
+def home_plan_clear(request: Request):
     """Stop using a plan shown as a grid: back to the typed-in plan it replaced, or to none,
     so prices can be typed in."""
     kept = current_settings().get("manual_plan")
@@ -10503,9 +10610,8 @@ def utility_list():
 
 
 @site.post("/settings/money/plan-search/key")
-async def urdb_key(request: Request):
+def urdb_key(request: Request, form: FormData = Depends(posted)):
     """Keep, or forget, the OpenEI key. Sealed; only its last four are ever shown."""
-    form = await request.form()
     if form.get("remove"):
         with db() as conn:
             urdb.forget_key(conn)
@@ -10545,7 +10651,7 @@ def charging_page(request: Request, days: int | None = None):
     word = units_mod.ACTIVE.labels["distname"][:-1]  # "mile", "kilometre"
     for cell in [p["saving"] for p in summary["places"]] + [summary["saving_tail"], summary["saving_all"]]:
         if cell:
-            cell["note"] = saving_note(cell, word)  # why a Saved cell is partial or blank
+            cell["note"] = saving_note(cell, word, units_mod.fuel_word(units_mod.ACTIVE.labels["dist"], st.get("currency") or "$"))  # why a Saved cell is partial or blank
     summary["saved_ready"] = eff is not None
     return page(request, "charging.html", car=car, s=summary, days=days, active="charging", rate_plan=cost.current_plan(), ea=ea_plans(vin))
 
@@ -10568,37 +10674,27 @@ def summarize_sql(vin: str | None, by: str, since: datetime | None, until: datet
             SELECT date_trunc('{trunc}', t.start_date AT TIME ZONE %s)::date AS period, COUNT(*) AS drives,
                    COALESCE(SUM(t.destination_odometer - t.start_odometer), 0) AS miles,
                    COALESCE(SUM(CASE WHEN gd.window_only THEN 0 ELSE EXTRACT(EPOCH FROM (t.destination_date - t.start_date)) END) / 3600, 0) AS drive_h,
-                   COALESCE(SUM(CASE WHEN NULLIF(f.range_start, -999) IS NOT NULL AND NULLIF(f.range_end, -999) IS NOT NULL AND f.range_start >= f.range_end AND COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi) IS NOT NULL
-                                     THEN (f.range_start - f.range_end) * COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi)
-                                     WHEN f.level_start >= f.level_end AND dr.capacity IS NOT NULL THEN dr.capacity * (f.level_start - f.level_end) / 100 END), 0) AS used_kwh,
-                   COALESCE(SUM(CASE WHEN NULLIF(f.range_start, -999) IS NOT NULL AND NULLIF(f.range_end, -999) IS NOT NULL AND f.range_start >= f.range_end AND COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi) IS NOT NULL
-                                     THEN (f.range_start - f.range_end) * COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi) * vf.home_rate END), 0) AS drive_cost,
-                   COALESCE(bool_or(vf.home_rate_estimate AND vf.home_rate IS NOT NULL), FALSE) AS drive_cost_estimate,
+                   COALESCE(SUM({DRIVE_KWH_SQL}), 0) AS used_kwh,
+                   COALESCE(SUM({DRIVE_KWH_SQL} * vf.home_rate), 0) AS drive_cost,
+                   COALESCE(bool_or(vf.home_rate_estimate AND {DRIVE_KWH_SQL} * vf.home_rate > 0), FALSE) AS drive_cost_estimate,
                    COALESCE(SUM(x.fsd_miles), 0) AS fsd_miles
             FROM trips t
-            LEFT JOIN cc_trip_facts f ON f.trip_id = t.id
-            LEFT JOIN cc_vehicle_facts vf ON vf.vin = t.vin
-            -- The drive's own year where that year measured enough charges to have a
-            -- figure, the all-time one where it did not. The same rule rated_mile_kwh()
-            -- applies row by row in Python, written out here because this page adds up
-            -- eight years in the database rather than loading them.
-            LEFT JOIN cc_vehicle_year_facts vy ON vy.vin = t.vin AND vy.year = EXTRACT(year FROM t.start_date AT TIME ZONE %s)::int
-            LEFT JOIN drives dr ON dr.vin = t.vin
-            LEFT JOIN cc_trip_extras x ON x.vin = t.vin AND x.start_date = t.start_date
+            {DRIVE_KWH_JOINS}
             LEFT JOIN cc_gap_drives gd ON gd.trip_id = t.id
             WHERE t.destination_date IS NOT NULL{vw}{where_since}{moved_sql()} GROUP BY 1""",
             [TZ.key, TZ.key, *vargs, *args_since],
         ).fetchall()
+        of_charges = lambda clause: clause.replace("t.", "c.").replace("start_date", "session_start_date")  # noqa: E731
         c = conn.execute(
             f"""
-            SELECT date_trunc('{trunc}', t.session_start_date AT TIME ZONE %s)::date AS period,
-                   COUNT(*) FILTER (WHERE COALESCE(f.kwh, t.real_charged) IS NULL OR COALESCE(f.kwh, t.real_charged) >= {stats_mod.TOPUP_KWH}) AS charges,
-                   COUNT(*) FILTER (WHERE COALESCE(f.kwh, t.real_charged) < {stats_mod.TOPUP_KWH}) AS topups,
+            SELECT date_trunc('{trunc}', c.session_start_date AT TIME ZONE %s)::date AS period,
+                   COUNT(*) FILTER (WHERE COALESCE(f.kwh, c.real_charged) IS NULL OR COALESCE(f.kwh, c.real_charged) >= {stats_mod.TOPUP_KWH}) AS charges,
+                   COUNT(*) FILTER (WHERE COALESCE(f.kwh, c.real_charged) < {stats_mod.TOPUP_KWH}) AS topups,
                    COALESCE(SUM(f.kwh), 0) AS added_kwh, COALESCE(SUM(f.cost), 0) AS cost,
                    COUNT(f.cost) AS priced, COALESCE(SUM(f.cost) FILTER (WHERE f.cost_source = 'average'), 0) AS avg_cost
-            FROM charging_sessions t LEFT JOIN cc_charge_facts f ON f.session_id = t.id
+            FROM charging_sessions c LEFT JOIN cc_charge_facts f ON f.session_id = c.id
             -- a session still going has no energy yet (stats.charge_kind): it counts once it ends
-            WHERE t.session_start_date IS NOT NULL AND t.session_end_date IS NOT NULL{vw}{where_since.replace('start_date', 'session_start_date')} GROUP BY 1""",
+            WHERE c.session_start_date IS NOT NULL AND c.session_end_date IS NOT NULL{of_charges(vw)}{of_charges(where_since)}{charged_sql()} GROUP BY 1""",
             [TZ.key, *vargs, *args_since],
         ).fetchall()
     rows: dict = {}
@@ -10654,14 +10750,9 @@ def _efficiency_load() -> dict:
             f"""
             SELECT vin, yr, SUM(mi) AS miles, SUM(kwh) AS kwh FROM (
               SELECT t.vin, EXTRACT(year FROM t.start_date AT TIME ZONE %s)::int AS yr, t.destination_odometer - t.start_odometer AS mi,
-                     CASE WHEN NULLIF(f.range_start, -999) IS NOT NULL AND NULLIF(f.range_end, -999) IS NOT NULL AND f.range_start >= f.range_end AND COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi) IS NOT NULL
-                          THEN (f.range_start - f.range_end) * COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi)
-                          WHEN f.level_start >= f.level_end AND dr.capacity IS NOT NULL THEN dr.capacity * (f.level_start - f.level_end) / 100 END AS kwh
+                     {DRIVE_KWH_SQL} AS kwh
               FROM trips t
-              LEFT JOIN cc_trip_facts f ON f.trip_id = t.id
-              LEFT JOIN cc_vehicle_facts vf ON vf.vin = t.vin
-              LEFT JOIN cc_vehicle_year_facts vy ON vy.vin = t.vin AND vy.year = EXTRACT(year FROM t.start_date AT TIME ZONE %s)::int
-              LEFT JOIN drives dr ON dr.vin = t.vin
+              {DRIVE_KWH_JOINS}
               WHERE t.destination_date IS NOT NULL AND t.destination_odometer > t.start_odometer{moved_sql()}
             ) d WHERE kwh > 0 GROUP BY vin, yr""",
             [TZ.key, TZ.key],
@@ -10700,7 +10791,7 @@ def charge_groups(vin: str | None, since: datetime | None, until: datetime | Non
                    NULLIF(f.region, '') AS region, f.cost_source, COUNT(*) AS n, COALESCE(SUM(f.kwh), 0) AS kwh,
                    CASE WHEN COUNT(f.cost) = COUNT(*) THEN SUM(f.cost) END AS cost, MIN(f.rate_month) AS rate_lo, MAX(f.rate_month) AS rate_hi
             FROM charging_sessions c JOIN cc_charge_facts f ON f.session_id = c.id
-            WHERE c.session_start_date IS NOT NULL{vw.replace('t.vin', 'c.vin')}{where}
+            WHERE c.session_start_date IS NOT NULL{vw.replace('t.vin', 'c.vin')}{where}{charged_sql()}
             GROUP BY 1, 2, 3, 4, 5, (f.cost IS NULL)""",
             [TZ.key, TZ.key, *vargs, *[x for x in (since, until) if x]],
         ).fetchall()
@@ -11239,6 +11330,8 @@ def mcp_data() -> mcptools.Data:
         now=lambda: datetime.now(TZ),
         tz=TZ,
         currency=current_settings().get("currency") or "$",
+        places=lambda: [{"id": p["id"], "name": p["name"], "auto": bool(p.get("auto"))} for p in places()],
+        visits=_visits_by_id,
     )
 
 
@@ -11392,7 +11485,8 @@ async def admin_place_patch(request: Request, place_id: int):
     )
     _cache.pop("geocells", None)
     row = (await asyncio.to_thread(_place_rows, place_id))[0]
-    return adminapi.place(row, is_home_place(row), current_settings().get("currency") or "$", placespage.visits(row, place_stays()))
+    currency, stays = await asyncio.to_thread(lambda: (current_settings().get("currency") or "$", place_stays()))
+    return adminapi.place(row, is_home_place(row), currency, placespage.visits(row, stays))
 
 
 @site.get("/api/admin/money")
@@ -11572,6 +11666,48 @@ def api_charges(vin: str | None = None, since: str | None = None, until: str | N
         return window
     rows = charges(api_vin(vin), API_WINDOW_MAX if any(window) else 50, *window)
     return JSONResponse(jsonable([{k: v for k, v in r.items() if k not in ("mix", "rate")} for r in rows]))  # the bar is for the page; its figures are the src_ keys
+
+
+def token_places(request: Request) -> list[dict]:
+    """The places this caller may know of: all of them, or for a one-car token those its car has stopped at."""
+    every = list(places())
+    car = (getattr(request.state, "token", None) or {}).get("vin")
+    if not car:
+        return every
+    stays = place_stays()
+    return [p for p in every if car in stays.get(p["id"], {}).get("by_car", {})]
+
+
+@site.get("/api/places")
+def api_places(request: Request):
+    """Every place by id and name, no coordinates: what /api/places/{id}/visits takes."""
+    return {"places": [{"id": p["id"], "name": p["name"]} for p in token_places(request)]}
+
+
+@site.get("/api/places/{place_id}/visits")
+def api_place_visits(request: Request, place_id: int, vin: str | None = None):
+    """One place's visits, newest first, in local time (placespage.visit_list): when to look for
+    what happened there. No coordinates. `vin`: one car's visits."""
+    every = list(places())
+    place = next((p for p in token_places(request) if p["id"] == place_id), None)
+    if place is None:
+        raise HTTPException(404, "No such place.")
+    car = api_vin(vin) if vin else None
+    return {"place_id": place_id, "name": place["name"], "visits": place_visits(place, every, None if car == GARAGE else car)}
+
+
+def place_visits(place: dict, every: list[dict], vin: str | None) -> list[dict]:
+    """placespage.visit_list with each car by its name, for the API and MCP."""
+    names = car_names()
+    visits = placespage.visit_list(place_arrivals(), place, every, TZ, vin)
+    for v in visits:
+        v["cars"] = [names.get(c, c) for c in v["cars"]]
+    return visits
+
+
+def _visits_by_id(place_id: int, vin: str | None) -> list[dict]:
+    every = list(places())
+    return place_visits(next(p for p in every if p["id"] == place_id), every, vin)
 
 
 def jsonable(value):
@@ -11852,8 +11988,15 @@ def maybe_plug_reminder() -> None:
             recorder.notify(text, "plug_reminder", v["vin"])
 
 
+def recorder_read(vin: str | None = None) -> dict:
+    """A car for the recorder: the tick's first read asks the connector afresh, the garage arrival going by it."""
+    if vin is None:
+        forget_garage()
+    return live_vehicle(vin)
+
+
 recorder = Recorder(
-    fetch_live=live_vehicle,
+    fetch_live=recorder_read,
     connect=db,
     log_connect=lambda: db(timeout=2),
     interval_s=int(os.environ.get("CC_POLL_IDLE_S", 60)),
@@ -11882,6 +12025,11 @@ def finished_charge(vin: str, since: datetime) -> dict | None:
 # Every car's events, whichever source reads it: the recorder feeds it the connector's car, watch_cars every other.
 WATCHER = notify_mod.Watcher(load=lambda vin: state_get(f"alert_last:{vin}"), save=lambda vin, text: state_set(f"alert_last:{vin}", text), facts=finished_charge)
 recorder.watcher = WATCHER
+recorder.database_ok = lambda: database_answers()
+recorder.on_fix = lambda car: garage_arrival(car)
+recorder.on_record = lambda car: record_car(car)
+# from the tree the first car was just read from: nothing more is asked of the connector for an install with one car
+recorder.other_vins = lambda first: [vin for vin in (_cache.get("garage_tree") or (None, {}))[1] if vin != first]
 # Answered before and not now. garage() reads a silent connector as no cars, so the fetch itself never fails.
 recorder.connector_lost = lambda: bool(_cache.get("connector_seen") and _cache.get("connector_down"))
 teslafi = TeslaFiPoller(os.environ.get("TESLAFI_TOKENS", "").split(","), connect=db, tz=TZ)
@@ -11944,6 +12092,25 @@ def health_cars() -> list[dict]:
 
 raw_keeper = raw.RawKeeper(connect=db)
 health_worker = health_mod.HealthWorker(connect=db, cars=health_cars, notify=lambda text, kind: recorder.notify(text, kind))
+
+
+def service_probes() -> dict:
+    """The services this install has set up, each with how to tell it answers (links.py)."""
+    out = {}
+    if garagedoor.LINK.ready() or os.environ.get("HA_URL"):
+        out["Home Assistant"] = lambda: garagedoor.get_json("/api/") is not None  # its sign-in too: a revoked token is down
+    if DRIVEWAY_URL:
+        out["the driveway camera"] = lambda: links_mod.answers_http(DRIVEWAY_URL, "/health")
+    if os.environ.get("MAPS_URL"):
+        out["maps"] = lambda: links_mod.answers_http(os.environ["MAPS_URL"], "/status")
+    if TESLA_PROXY_URL:
+        out["the Tesla signing proxy"] = lambda: links_mod.answers_tcp(TESLA_PROXY_URL)  # its answer needs the pinned certificate
+    if relay := relay_url():
+        out["the Powerwall relay"] = lambda: links_mod.answers_http(relay)
+    return out
+
+
+links_worker = links_mod.LinksWorker(probes=service_probes, notify=lambda text, kind: recorder.notify(text, kind))
 # The regional average prices, kept current in the background. The URL is the whole
 # published file, the same for everyone: no parameters, nothing about any car.
 RATES_URL = os.environ.get("CC_RATES_URL") or averages_mod.RATES_URL
@@ -12028,6 +12195,7 @@ def apply_schema(conn) -> None:
         ("rate averages", averages_mod.DDL),
         ("tesla bills", billed.DDL),
         ("lucid records, plan, modes", lucidrecords.DDL),
+        ("charge estimates", chargestart.DDL),
         ("tesla stream", tesla_live.DDL),
         ("tesla navigation", tesla_nav.DDL),
         ("house energy", energy.DDL),
@@ -12140,6 +12308,8 @@ relay_worker = energy_relay.RelayWorker(
     write=lambda rows: energy_write(rows, "relay"),
 )
 mqtt_worker = mqtt_pub.Publisher.from_env(lambda: shared_states(None, False), units=lambda: units_mod.ACTIVE)  # idle unless MQTT_URL is set
+recorder.on_event = mqtt_worker.event  # each car event to Home Assistant too, whatever the alert switches say
+recorder.car_name = lambda vin: car_names().get(vin)
 cloud_worker = energy_cloud.CloudWorker(
     fleet=lambda: tesla_app(),
     access=lambda: tesla_access(),
@@ -12350,8 +12520,7 @@ def energy_progress():
 
 
 @site.post("/settings/energy/cloud/off")
-async def energy_cloud_off(request: Request):
-    form = await request.form()
+def energy_cloud_off(request: Request, form: FormData = Depends(posted)):
     back = form.get("back")
     cfg = energy_config()
     cfg["cloud"] = energy.default_config()["cloud"]
@@ -12453,50 +12622,20 @@ async def lifespan(_app: FastAPI):
             bits.append(f"${latest['cost']:.2f}")
         recorder.notify(f"{car['name']} drove {latest['from']} → {latest['to']}: " + ", ".join(bits) + ".", "drive_summary", car["vin"])
 
-    def on_snapshot(car):
-        record_software(car["vin"], car.get("software"))
-        try:
-            record_ota_history(car["vin"])
-        except Exception as err:  # noqa: BLE001
-            LOG.warning("software history: %s", err)
-        try:
-            record_car_figures(car)
-        except Exception as err:  # noqa: BLE001
-            LOG.warning("meter and health: %s", err)
-        try:
-            held = _cache.get("garage_tree")
-            if held:
-                raw_keeper.keep(car["vin"], held[1].get(car["vin"]) or {})
-        except Exception as err:  # noqa: BLE001
-            LOG.warning("raw: %s", err)
-        try:
-            record_runs(car)
-        except Exception as err:  # noqa: BLE001
-            LOG.warning("runs: %s", err)
-        maybe_send_summary(car)
-        try:
-            maybe_plug_reminder()
-        except Exception as err:  # noqa: BLE001
-            LOG.warning("plug reminder: %s", err)
-        try:
-            garage_arrival(car)
-        except Exception as err:  # noqa: BLE001
-            LOG.warning("garage arrival: %s", type(err).__name__)
-        try:
-            rebuild_connector_drives()
-        except Exception as err:  # noqa: BLE001
-            LOG.warning("drive rebuild: %s", err)
-        fill_missing_facts()
-        try:
-            apply_auto_tags()
-        except Exception as err:  # noqa: BLE001
-            LOG.warning("auto tags: %s", err)
-        try:
-            drive_summary(car)
-        except Exception as err:  # noqa: BLE001
-            LOG.warning("drive summary: %s", err)
+    def after_tick(car):
+        """The slow work a tick brings on, off the sampling thread: each step whatever became of the others."""
+        workers.steps(
+            LOG,
+            ("drive rebuild", rebuild_connector_drives),
+            ("facts", fill_missing_facts),
+            ("auto tags", apply_auto_tags),
+            ("drive summary", drive_summary, car),
+            ("daily summary", maybe_send_summary, car),
+            ("plug reminder", maybe_plug_reminder),
+        )
 
-    recorder.on_snapshot = on_snapshot
+    chores = workers.Lane("chores")
+    recorder.on_snapshot = lambda car: chores.submit(after_tick, car, key=car.get("vin"))
 
     def watch_cars() -> None:
         """Every car the recorder is not reading from the connector (a Tesla on its feed or stream, a
@@ -12508,8 +12647,8 @@ async def lifespan(_app: FastAPI):
                 continue
             try:
                 car = live_vehicle(v["vin"])
-                for kind, text in WATCHER.step(car):
-                    recorder.notify(text, kind, car["vin"])
+                for e in WATCHER.events(car):
+                    recorder.notify(e["text"], e["kind"], car["vin"], e["place"])
                 drive_summary(car)
                 maybe_send_summary(car)
             except Exception as err:  # noqa: BLE001 - one car's trouble is not the others'
@@ -12521,9 +12660,9 @@ async def lifespan(_app: FastAPI):
         while True:
             try:
                 await asyncio.to_thread(watch_cars)
-                if garage_model_due(datetime.now(timezone.utc)):
+                if await asyncio.to_thread(garage_model_due, datetime.now(timezone.utc)):
                     await asyncio.to_thread(learn_garage_model)
-                if plan_check_due() and (checked is None or datetime.now(timezone.utc) - checked > timedelta(hours=6)):
+                if await asyncio.to_thread(plan_check_due) and (checked is None or datetime.now(timezone.utc) - checked > timedelta(hours=6)):
                     # a check that could not compare is tried again in 6 h, so OpenEI being down is not asked every minute
                     checked = datetime.now(timezone.utc) if await asyncio.to_thread(check_plan_hours) is None else None
                 if trimmed is None or datetime.now(timezone.utc) - trimmed > timedelta(hours=6):
@@ -12549,10 +12688,12 @@ async def lifespan(_app: FastAPI):
     except Exception as err:  # noqa: BLE001
         LOG.warning("geocoder: %s", err)
         down_streak = 0
+    chores.start()
     recorder.start()
     apply_sources()  # the pollers start with what the sources say: the table's, or .env's
     weather_worker.start()
     health_worker.start()
+    links_worker.start()
     rates_worker.start()
     billed_worker.start()
     lucid_worker.start()
@@ -12684,7 +12825,8 @@ async def lifespan(_app: FastAPI):
     maps_task.cancel()
     terrain_task.cancel()
     routes_task.cancel()
-    await recorder.stop()
+    await recorder.stop()  # first: a tick still under way hands its work to the chores thread, not to itself
+    await asyncio.to_thread(chores.stop, 3, False)  # the next start does it again
     await teslafi.stop()
     tesla_stream_worker.stop()
     tesla_refresher.stop()

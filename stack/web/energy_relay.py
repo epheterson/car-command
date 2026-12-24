@@ -27,6 +27,7 @@ LOG = logging.getLogger("energy_relay")
 EVERY_S = 15.0  # the proxy keeps its readings 5 s; a fresher ask buys nothing
 TIMEOUT_S = 5.0
 FRESH_S = 90.0  # a reading older than this hands the live reading back to the cloud
+PENDING_MAX = 120  # minutes held for a database that is down; older ones are let go
 RESERVE = 5.0  # the gateway's percent below the app's 0%
 
 
@@ -107,6 +108,7 @@ class RelayWorker(threading.Thread):
         self.status: dict | None = None
         self.minute: datetime | None = None
         self.samples: list[dict] = []
+        self.pending: list[dict] = []  # finished minutes whose write failed, tried again at the next flush
         self._stop_event = threading.Event()
 
     def fresh(self, now: datetime) -> bool:
@@ -115,11 +117,14 @@ class RelayWorker(threading.Thread):
 
     def _flush(self) -> None:
         if self.minute is not None and self.samples:
-            try:
-                self.write([minute_row(self.minute, self.samples)])
-            except Exception as err:  # noqa: BLE001 - the next minute tries again
-                LOG.warning("energy relay: could not write a reading (%s)", type(err).__name__)
+            self.pending = (self.pending + [minute_row(self.minute, self.samples)])[-PENDING_MAX:]
         self.samples = []
+        if self.pending:
+            try:
+                self.write(self.pending)
+                self.pending = []
+            except Exception as err:  # noqa: BLE001 - kept, and written with the next minute
+                LOG.warning("energy relay: could not write a reading (%s)", type(err).__name__)
 
     def step(self, get) -> None:
         now = self.now()

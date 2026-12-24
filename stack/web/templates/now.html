@@ -14,8 +14,9 @@
 {% if not cmd and gar and gar.raises and step and step.passkey %}<script src="{{ root }}/static/passkeys.js?v={{ js_v }}" defer></script>{% endif %}
 
 {% if car.lat and car.lon %}
-<section aria-label="Where">
+<section aria-label="Where"{% if not public_tiles %} class="nobase"{% endif %}>
   {% set td = today or {} %}
+  {% if not public_tiles %}<p class="maps-line">Map backgrounds are off · <a href="{{ root }}/settings/maps">Turn on</a></p>{% endif %}
   <div class="maps2{{ ' one' if not day_path }}">
     <figure><div id="map" class="map" role="img" aria-label="Map of where {{ car.name }} is"></div><figcaption>{{ (car.get('place') or car.get('address') or car.get('locality') or 'Here')|short_place }}</figcaption></figure>
     {% if day_path %}<figure><div id="map-day" class="map" role="img" aria-label="Map of {{ car.name }}'s {{ 'drives today' if path_kind == 'today' else 'last drive' }}"></div><figcaption>{% if path_kind == 'today' %}Today{% if td.drives %} · {{ td.drives }} {{ 'drive' if td.drives == 1 else 'drives' }}{% if td.miles %} · {{ td.miles|dist }} {{ u.dist }}{% endif %}{% endif %}{% else %}Last drive{% if drives %} · {{ drives[0].start_date|when }}{% endif %}{% endif %}</figcaption></figure>{% endif %}

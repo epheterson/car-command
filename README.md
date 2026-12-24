@@ -9,11 +9,11 @@
 
 <h1>Car Command</h1>
 
-<p>Every drive, every charge, every car. On your own server.</p>
+<p>A self-hosted drive and charge log for Lucid and Tesla.</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/media/demo-dark.gif">
-  <img src="brand/media/demo-light.gif" alt="The demo car on a phone: Now, the Timeline, a drive on its map, Stats and Places" width="220">
+  <img src="brand/media/demo-light.gif" alt="The demo car, a Lucid Gravity named Comet, on a phone: Now, the Timeline, a drive on its map, Stats and Places" width="220">
 </picture>
 
 <p>
@@ -22,22 +22,20 @@
 <a href="LICENSE"><img alt="PolyForm Noncommercial license" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-555"></a>
 </p>
 
+<p>Source-available (<a href="LICENSE">PolyForm Noncommercial</a>), free for personal use. More than 3,800 tests. Built with <a href="https://claude.com/claude-code">Claude Code</a> and reviewed by its maintainer.</p>
+
 </div>
 
 ## What it is
 
 A logbook and dashboard for your household's electric cars, on a machine you own.
 
-- **Every car on one site:** Tesla (live, about once a second), Lucid, and the other [CarConnectivity](https://github.com/tillsteinbach/CarConnectivity) brands.
+- **Lucid and Tesla on one site:** the Gravity through the [Lucid connector](docs/lucid.md); a Tesla live about once a second, or through the TeslaFi or TeslaMate you already run. Other brands through [CarConnectivity](https://github.com/tillsteinbach/CarConnectivity) are untested.
 - **Your history comes with you:** import years of drives and charges from TeslaFi, TeslaMate or Tessie.
-- **Real costs:** every charge priced at your own rates, by the hour, Supercharger bills included.
-- **Solar and Powerwall:** home charges split into sun, Powerwall and grid.
+- **Real costs:** every charge priced at your own rates, by the hour, Supercharger bills included; home charges split into sun, Powerwall and grid.
 - **Battery, service, logbook:** battery health, efficiency, service reminders, a mileage logbook, alerts, export.
 - **Commands, if you want them:** charging, climate, locks and more, with Face ID for anything that opens the car. [More](docs/commands.md)
-- **Garage door, hands free:** opens as you turn in, closes as you leave (Home Assistant and a driveway camera).
-- **Home Assistant:** each car published over MQTT, discovered automatically.
-
-<br>
+- **Home Assistant, garage door:** each car published over MQTT and discovered automatically; a garage door that opens as you turn in and closes as you leave.
 
 <table>
 <tr>
@@ -54,27 +52,48 @@ A logbook and dashboard for your household's electric cars, on a machine you own
 
 ## Quick start
 
+**Try it with no car** (a throwaway container on port 3045, with six weeks of a demo Lucid Gravity):
+
 ```sh
-docker run -d --name carcommand --restart unless-stopped --stop-timeout 30 -p 3044:3044 -v carcommand:/data ghcr.io/epheterson/car-command
+docker run -d --name carcommand-demo -p 3045:3044 -v carcommand-demo:/data ghcr.io/epheterson/car-command
+docker exec carcommand-demo carcommand demo
+docker exec carcommand-demo carcommand web python3 setup_code.py
 ```
 
-1. Get the setup code: `docker exec carcommand carcommand web python3 setup_code.py` (not needed from your home network in the first hour).
-2. Open `http://<host>:3044`, choose a password, and add your cars under **Settings › Cars and sources**.
+Open `http://<host>:3045` and choose a password with that code. Remove it with `docker stop carcommand-demo && docker rm carcommand-demo && docker volume rm carcommand-demo`.
 
-Everything lives in the `carcommand` volume. [Docker Compose, the demo, backups and upgrades](docs/install.md) · [Troubleshooting](docs/troubleshooting.md)
+**Then the real one:**
+
+```sh
+docker run -d --name carcommand --restart unless-stopped --stop-timeout 30 -p 3044:3044 -v carcommand:/data ghcr.io/epheterson/car-command
+docker exec carcommand carcommand web python3 setup_code.py
+```
+
+1. The second line prints the setup code. Docker Desktop (Mac, Windows) always asks for it; on Linux it is skipped from your home network in the first hour, and never hurts.
+2. Open `http://<host>:3044`, choose a password with the code, and add your cars under **Settings › Cars and sources**.
+
+Everything lives in the `carcommand` volume. It is a web app, not a store app: [reach it from your phone and add it to the Home Screen](docs/install.md#on-your-phone). [Docker Compose, platforms (Synology, Unraid, Proxmox, Raspberry Pi), backups and upgrades](docs/install.md) · [Troubleshooting](docs/troubleshooting.md)
+
+**Do I need a server?** There is no hosted version. It runs on a machine of yours that stays on: a NAS, a mini PC, a Mac mini, a Raspberry Pi, or a small VPS with 1 GB of memory (it uses about 650 MB). A laptop that sleeps leaves gaps: Lucid and direct Tesla have nothing to fill them from afterwards.
 
 ## Sources
 
 | Source | Live data | History before you connect |
 |---|---|---|
-| Tesla, direct | about once a second, with the [stream](docs/tesla-stream.md) | import from TeslaFi or TeslaMate |
+| Lucid Gravity ([what it stores and asks](docs/lucid.md)) | each minute, 15 s driving | none: history starts the day you connect |
 | TeslaFi | each minute | its export |
 | TeslaMate | as it records | its database |
 | Tessie | none | its API |
-| Lucid ([connector](https://github.com/epheterson/CarConnectivity-connector-lucid)) | each minute, 15 s driving | none |
-| Audi, Cupra, SEAT, Škoda, VW, Tronity ([CarConnectivity](https://github.com/tillsteinbach/CarConnectivity#connectors)) | per connector (untested here) | none |
+| Tesla, direct | about once a second, with the [stream](docs/tesla-stream.md) | import from TeslaFi or TeslaMate |
+| Audi, Cupra, SEAT, Škoda, VW, Tronity ([CarConnectivity](https://github.com/tillsteinbach/CarConnectivity#connectors)) | per connector (untested) | none |
 
-[Details](docs/sources.md)
+The easy Tesla path is the TeslaFi or TeslaMate you already run. Direct is a [checklist](docs/tesla-app.md). [Details](docs/sources.md)
+
+## Limits
+
+- **Tested on a Lucid Gravity and Teslas only.** Other brands are untested.
+- **Lucid history starts the day you connect.** There is nothing to import.
+- **Tesla direct** needs your own developer app with a card on file, a hostname you control on HTTPS, and a key on each car. Tesla bills per use: [roughly $2 to $3 a car a month](docs/costs.md#tesla-fleet-api), inside Tesla's monthly credit for two cars. The live stream runs under Docker Compose only for now.
 
 ## Privacy
 
@@ -82,7 +101,7 @@ Your cars' data stays in your own database. What leaves your machine:
 
 | Sent to | What | When |
 |---|---|---|
-| Your car sources | your sign-in | always |
+| Each car source, and only it | your sign-in for that brand | always |
 | OpenFreeMap | the map tiles you view | map backgrounds on |
 | OpenStreetMap Nominatim | a new stop's position, to about 100 m | place names on (or name places locally with [local maps](docs/maps.md)) |
 | Open-Meteo | a drive's start, to about 1 km, and its date | weather on |
@@ -91,19 +110,7 @@ Your cars' data stays in your own database. What leaves your machine:
 
 ## Documentation
 
-[Install](docs/install.md) · [Sources](docs/sources.md) · [Tesla app](docs/tesla-app.md) · [Tesla live stream](docs/tesla-stream.md) · [Commands](docs/commands.md) · [Costs](docs/costs.md) · [Local maps](docs/maps.md) · [API](docs/api.md) · [Troubleshooting](docs/troubleshooting.md) · [Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
-
-<!-- Star history: hidden until there are stars to chart.
-     To show it, delete this comment's first and last lines.
-## Star history
-
-<a href="https://star-history.com/#epheterson/car-command&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=epheterson/car-command&type=Date&theme=dark">
-    <img alt="Star history" src="https://api.star-history.com/svg?repos=epheterson/car-command&type=Date" width="600">
-  </picture>
-</a>
--->
+[Install](docs/install.md) · [Sources](docs/sources.md) · [Lucid](docs/lucid.md) · [Tesla app](docs/tesla-app.md) · [Tesla live stream](docs/tesla-stream.md) · [Commands](docs/commands.md) · [Costs](docs/costs.md) · [Local maps](docs/maps.md) · [API](docs/api.md) · [Troubleshooting](docs/troubleshooting.md) · [Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## Credits
 

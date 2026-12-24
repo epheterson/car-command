@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from datetime import datetime, timezone
 
-from notify import ALWAYS, CHANNELS, URGENT, connector_down, send_discord, send_email, send_pushover, send_telegram, send_webhook
+from notify import ALWAYS, CAR_KINDS, CHANNELS, URGENT, connector_down, send_discord, send_email, send_ntfy, send_pushover, send_telegram, send_webhook
+from workers import Lane
 
 LOG = logging.getLogger("carcommand.recorder")
 
@@ -55,6 +57,7 @@ CREATE TABLE IF NOT EXISTS cc_alert_log (
 CREATE INDEX IF NOT EXISTS cc_alert_log_at ON cc_alert_log (at DESC);
 """
 LOG_DAYS = 90
+STALLED_S = 300  # no tick for this long and the recorder is stuck (health)
 
 
 def outcome(results: dict[str, bool], muted: bool) -> tuple[str, str]:
@@ -113,12 +116,23 @@ class Recorder:
         self.stored: dict[str, dict] = {}  # channels added in Settings (alertchans), by type; .env's win
         self.muted: set[str] = set()  # alert kinds switched off on Settings
         self.routes: dict[str, set[str]] = {}  # kind -> channels, from Settings; a kind not listed goes to every channel
-        self.last: dict | None = None
+        self.lasts: dict[str, dict] = {}  # each car's newest position written
+        self.outbox = Lane("alerts")  # once started, every alert is sent from here, in the order raised
         self.last_car: dict | None = None
+        self.other_vins = None  # optional (vin) -> the connector's other cars, recorded like the first
+        self.moving = False  # whether any of those is on the road, which sets the pace
         self.clock = lambda: datetime.now(timezone.utc)
         self.answered_at = self.clock()  # the last time the connector answered; the start, until it has
         self.down_told = False
-        self.on_snapshot = None  # optional callback(car) on every successful tick
+        self.database_ok = None  # optional () -> bool: the database answers
+        self.database_down_since: datetime | None = None
+        self.database_told = False
+        self.ticked: float | None = None  # monotonic: when the last tick ended, however it ended
+        self.on_fix = None  # optional callback(car), first and at once: the arrival at the garage
+        self.on_record = None  # optional callback(car): what only lasts while the car says it
+        self.on_snapshot = None  # optional callback(car) on every successful tick, after its position is written
+        self.on_event = None  # optional callback(vin, kind, text, fields) for a car's every event, sent or muted (MQTT)
+        self.car_name = None  # optional vin -> the car's name, for an event's "car"
         self.watcher = None  # notify.Watcher: the events, shared with the timer that watches every other car
         self.connector_lost = None  # optional () -> bool: the connector has stopped answering
         self.task: asyncio.Task | None = None
@@ -152,21 +166,44 @@ class Recorder:
         have = self.confs()
         return [c for c in CHANNELS if c in have]
 
-    def notify(self, text: str, kind: str = "other", vin: str | None = None) -> None:
+    def fields(self, vin: str | None, place: str | None, at: datetime | None = None) -> dict:
+        """What an event carries beside its text: when, and for a car's, which car and the named place."""
+        out = {"at": (at or self.clock()).astimezone(timezone.utc).isoformat(timespec="seconds")}
+        if vin:
+            try:
+                name = self.car_name(vin) if self.car_name else None
+            except Exception as err:  # noqa: BLE001 - the event goes out without it
+                LOG.warning("event car name: %s", type(err).__name__)
+                name = None
+            out.update(car=name, place=place)
+        return out
+
+    def notify(self, text: str, kind: str = "other", vin: str | None = None, place: str | None = None) -> None:
+        """`place` is the named place a car's event happened at, never an address (Watcher.events).
+        Where it goes is settled now, so a channel removed a moment later still gets it; the sending
+        waits its turn in the outbox."""
         always = kind in ALWAYS
         to = None if always else self.routes.get(kind)
         muted = not always and (kind in self.muted or to == set())
-        results: dict[str, bool] = {}
+        confs = {} if muted else self.confs()
+        dest = [(c, confs[c]) for c in CHANNELS if c in confs and (to is None or c in to)]
         if muted:
             LOG.info("event (muted %s): %s", kind, text)
         else:
             LOG.info("event: %s", text)
-            for c in self.channels():
-                if to is None or c in to:
-                    results[c] = self.send(c, text, kind)
+        self.outbox.submit(self._deliver, text, kind, vin, place, self.clock(), dest, muted)
+
+    def _deliver(self, text: str, kind: str, vin: str | None, place: str | None, at: datetime, dest: list, muted: bool) -> None:
+        fields = self.fields(vin, place, at)
+        results = {c: self.send(c, text, kind, conf=conf, fields=fields) for c, conf in dest}
+        if vin and kind in CAR_KINDS and self.on_event:
+            try:
+                self.on_event(vin, kind, text, fields)
+            except Exception as err:  # noqa: BLE001 - never in the way of the alert
+                LOG.warning("event hook: %s", type(err).__name__)
         self.log(kind, vin, text, *outcome(results, muted))
 
-    def send(self, channel: str, text: str, kind: str, conf: dict | None = None) -> bool:
+    def send(self, channel: str, text: str, kind: str, conf: dict | None = None, fields: dict | None = None) -> bool:
         """One message down one channel; `conf` tries fields that are not saved yet (a test-send)."""
         c = conf if conf is not None else self.confs().get(channel, {})
         if channel == "discord":
@@ -177,7 +214,9 @@ class Recorder:
             return send_email(c.get("smtp_url"), c.get("to"), c.get("from"), text.split("\n", 1)[0][:120], text)
         if channel == "pushover":
             return send_pushover(c.get("token"), c.get("user"), text, priority=1 if kind in URGENT else 0)
-        return send_webhook(c.get("url"), c.get("token"), text, kind)
+        if channel == "ntfy":
+            return send_ntfy(c.get("server"), c.get("topic"), c.get("token"), text, priority=5 if kind in URGENT else 3)
+        return send_webhook(c.get("url"), c.get("token"), text, kind, fields)
 
     def log(self, kind: str, vin: str | None, text: str, result: str, channels: str) -> None:
         """One row of the sent log. Never in the way of the message itself."""
@@ -209,29 +248,93 @@ class Recorder:
             self.down_told = False
         self.answered_at = self.clock()
 
+    def step(self, label: str, fn, *args):
+        """One part of a tick: its failure is logged and the parts after it still run."""
+        try:
+            return fn(*args)
+        except Exception as err:  # noqa: BLE001 - the type only: a database error can quote a position
+            LOG.warning("%s failed: %s", label, type(err).__name__)
+            return None
+
+    def events(self, car: dict) -> None:
+        for e in self.watcher.events(car):
+            self.notify(e["text"], e["kind"], car.get("vin"), e["place"])
+
+    def database_down(self) -> bool:
+        """Whether the database is not answering: said after ten minutes of it, and again when it is back."""
+        if self.database_ok is None:
+            return False
+        if self.database_ok():
+            if self.database_told:
+                self.notify("Car Command's database is back.", "service")
+            self.database_down_since, self.database_told = None, False
+            return False
+        now = self.clock()
+        self.database_down_since = self.database_down_since or now
+        if not self.database_told and connector_down(self.database_down_since, now):
+            self.notify("Car Command has not reached its database for 10 minutes, so nothing is being recorded.", "service")
+            self.database_told = True
+        return True
+
+    def stalled(self) -> bool:
+        """Started, and no tick has ended for a long while."""
+        return self.ticked is not None and time.monotonic() - self.ticked > max(STALLED_S, 5 * self.interval_s)
+
     def tick(self) -> bool:
         try:
             car = self.fetch_live()
         except Exception:
-            self.lost()
+            # reading a car takes the database too: its silence is not the connector's
+            if self.database_down() and not (self.connector_lost and self.connector_lost()):
+                self.answered_at = self.clock()
+            else:
+                self.lost()
             raise
+        self.database_down()
+        read_at = self.clock()  # a fix is stamped when it was read, whatever the work after it takes
         # The site reads history when the connector stops answering rather than failing, so a
         # fetch that worked is not a connector that answered: `connector_lost` says which.
         if self.connector_lost and self.connector_lost():
             self.lost()
         else:
             self.answered()
+        if self.on_fix:
+            self.step("garage arrival", self.on_fix, car)
         # Only the connector's own car: a car read from history is the timer's (Watcher, keyed
         # by VIN). Diffing whichever car came back against the last one compared two cars.
         if self.watcher and car.get("live") is not False:
-            for kind, text in self.watcher.step(car):
-                self.notify(text, kind, car.get("vin"))
+            self.step("events", self.events, car)
         self.last_car = car
+        if self.on_record:
+            self.step("car record", self.on_record, car)
+        wrote = bool(self.step("position", self.write_position, car, read_at))
+        self.record_others(car)
         if self.on_snapshot:
-            try:
-                self.on_snapshot(car)
-            except Exception as err:  # noqa: BLE001
-                LOG.warning("snapshot hook failed: %s", err)
+            self.step("snapshot hook", self.on_snapshot, car)
+        return wrote
+
+    def record_others(self, first: dict) -> None:
+        """A second connector car's position and what only lasts while it says it. Its events and
+        finished drives are the timer's, as for any car the first fix is not of."""
+        moving = False
+        if self.other_vins and first.get("live") is True:
+            for vin in self.step("other cars", self.other_vins, first.get("vin")) or []:
+                car = self.step("other car", self.fetch_live, vin)
+                if not car or car.get("live") is not True:
+                    continue
+                read_at = self.clock()
+                if self.on_record:
+                    self.step("car record", self.on_record, car)
+                self.step("position", self.write_position, car, read_at)
+                moving = moving or car.get("status") in MOVING
+        self.moving = moving
+
+    def pace(self) -> float:
+        """How long until the next tick: the driving interval while any car is on the road."""
+        status = MOVING[0] if self.moving else self.last_car and self.last_car.get("status")
+        return next_interval(status, self.interval_s, self.driving_interval_s)
+
+    def write_position(self, car: dict, read_at: datetime) -> bool:
         # Only the connector's own readings. With the connector away, fetch_live falls back to
         # a car's stored history; written back as a fix stamped now, it outdated the TeslaFi feed's
         # newest row, and Now lost a drive under way (nowpage.feed_status) and showed the car asleep.
@@ -248,15 +351,15 @@ class Recorder:
             "speed": car.get("speed_mph"),
             "elevation_raw": car.get("elevation_raw"),
         }
-        if not should_record(self.last, now):
+        if not should_record(self.lasts.get(car["vin"]), now):
             return False
         with self.connect() as conn:
             conn.execute(
                 "INSERT INTO cc_positions (vin, at, latitude, longitude, heading, level, odometer, state, speed, elevation_raw) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (now["vin"], datetime.now(timezone.utc), now["latitude"], now["longitude"], now["heading"], now["level"], now["odometer"], now["state"], now["speed"], now["elevation_raw"]),
+                (now["vin"], read_at, now["latitude"], now["longitude"], now["heading"], now["level"], now["odometer"], now["state"], now["speed"], now["elevation_raw"]),
             )
             conn.commit()
-        self.last = now
+        self.lasts[now["vin"]] = now
         return True
 
     async def run(self) -> None:
@@ -265,12 +368,16 @@ class Recorder:
                 await asyncio.to_thread(self.tick)
             except Exception as err:  # noqa: BLE001 - keep recording through connector or DB blips
                 LOG.warning("recorder tick failed: %s", err)
-            await asyncio.sleep(next_interval(self.last_car and self.last_car.get("status"), self.interval_s, self.driving_interval_s))
+            self.ticked = time.monotonic()
+            await asyncio.sleep(self.pace())
 
     def start(self) -> None:
         self.ensure_table()
+        self.outbox.start()
+        self.ticked = time.monotonic()
         self.task = asyncio.create_task(self.run())
 
     async def stop(self) -> None:
         if self.task:
             self.task.cancel()
+        await asyncio.to_thread(self.outbox.stop, 6)  # what was raised is sent before the process goes

@@ -25,6 +25,10 @@ MIN_BUCKET_MI = 100
 # "Now" and "first" are the median of this many charges at either end, so one odd charge
 # does not set either.
 ENDS = 10
+# A loss is read off the difference between the two ends, so it waits until the ends are
+# separate sets of charges (2 × ENDS) and a season apart: over a few weeks the estimate
+# moves with the weather by more than the pack fades.
+MIN_DAYS = 90
 # How much of the line each point of the trend leans on (LOWESS, tricube weights).
 SPAN = 0.35
 
@@ -119,7 +123,12 @@ def report(rows: list[tuple], start: float | None = None, min_level: float = MIN
     best = max(bs, key=lambda b: b["trend"])
     raw_best = max([b for b in bs if b["n"] >= 3] or bs, key=lambda b: b["full"])
     now = last["trend"]
+    ready_at = by_time[0][0] + timedelta(days=MIN_DAYS)
+    short = max(0, 2 * ENDS - len(pts))  # charges still wanted
     return {
+        "ready": not short and by_time[-1][0] >= ready_at,
+        "ready_at": ready_at,
+        "short": short,
         "points": bs,
         "charges": len(pts),
         "min_level": min_level,

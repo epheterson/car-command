@@ -79,3 +79,11 @@ def test_the_axis_labels_land_on_round_figures():
     assert lifetime.round_axis([300.0, 300.4]) == (300, 302), "a step under one would print 300 three times"
     lo, hi = lifetime.round_axis([447.0, 489.0])
     assert ((lo + hi) / 2) % 10 == 0 and lo <= 447 and hi >= 489
+
+
+def test_a_loss_waits_for_a_season_and_two_separate_ends():
+    six_weeks = lifetime.report(rows(40, every=1))
+    assert not six_weeks["ready"] and six_weeks["short"] == 0 and six_weeks["ready_at"] == T0 + timedelta(days=90)
+    few = lifetime.report(rows(12, every=10))
+    assert not few["ready"] and few["short"] == 8, "a season, but the two ends would be the same charges"
+    assert lifetime.report(rows(20, every=5))["ready"]

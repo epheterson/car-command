@@ -13,14 +13,15 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
+
+import zonelist
 
 import psycopg
 
 from history import cut, fill_after_import, live_since, write_history
 from teslamate_import import replay_dir
 
-TZ = ZoneInfo(os.environ.get("TZ", "America/Los_Angeles"))
+TZ = zonelist.zone(os.environ.get("TZ"))
 
 
 def write_car(conn, out: dict, vin: str, name: str, manufacturer: str, model: str | None, capacity: float | None, label: str, until_arg: str = "auto", dry_run: bool = False, say=print) -> dict | None:

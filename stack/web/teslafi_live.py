@@ -200,9 +200,10 @@ class TeslaFiPoller:
             floor = _t(conn.execute("SELECT MAX(last_at) FROM cc_imports WHERE vin = %s AND id <> %s", (vin, import_id(vin))).fetchone())[0]
             done = _t(conn.execute("SELECT last_at FROM cc_imports WHERE id = %s", (import_id(vin),)).fetchone())
             resume = done[0] if done else None
-            since = min(now - 3 * WINDOW, (resume - timedelta(hours=1) - WINDOW) if resume else now)
+            nominal = min(now - WINDOW, resume - timedelta(hours=1) if resume else now)
+            since = min(now - 3 * WINDOW, history_writer.open_window(conn, vin, nominal, floor) - WINDOW)  # far enough back for a charge days long
             raw = [tuple(_t(r)) for r in conn.execute("SELECT at, data FROM cc_teslafi_rows WHERE vin = %s AND at >= %s ORDER BY at", (vin, since)).fetchall()]
-            start = window_start(raw, now, floor, self.tz, resume=resume)
+            start = history_writer.open_window(conn, vin, window_start(raw, now, floor, self.tz, resume=resume), floor)
             samples = [s for s in (sample_from_row(row, self.tz, when=at) for at, row in raw if at >= start) if s]
             if not samples:
                 return None

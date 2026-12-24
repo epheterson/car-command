@@ -11,7 +11,7 @@
 {# Lucid and other brands sign in through CarConnectivity; where they are added, say so while it is down #}
 {# A refused Test and add / Sign in: the form it came from stays open with the reason inside it, not far above it #}
 {% macro paneerr(pane) %}{% if source_error and source_pane == pane %}<p class="notice err" role="alert">{{ source_error }}</p>{% endif %}{% endmacro %}
-{% macro noconn() %}{% if connector and not cc_rows %}<div class="notice warn" role="status">CarConnectivity is not running. Start it: <code>docker compose -f stack/docker-compose.yml up -d cc</code></div>{% endif %}{% endmacro %}
+{% macro noconn() %}{% if connector and not cc_rows %}<div class="notice warn" role="status">CarConnectivity is not running. Start it: <code>{{ connector_cmd|default('docker compose -f stack/docker-compose.yml up -d cc') }}</code></div>{% endif %}{% endmacro %}
 {% macro state(s) %}<span class="sstate"><span class="sdot {{ s.state or 'none' }}" aria-hidden="true"></span><span>{{ s.text }}{% if s.at %}, {{ s.at|when }}{% endif %}</span></span>{% endmacro %}
 {# One brand's sign-in form; hide keeps a grouped brand's form out of sight until its picker choice is made #}
 {% macro ccform(cc, hide) %}{% set grouped = cc.key in (cc_groups or {}) %}<form class="{{ 'vwform' if grouped else 'set-p' }}" id="{{ 'cc-' ~ cc.key if grouped else 'cc-pane-' ~ cc.key }}" method="post" action="{{ root }}/settings/sources" data-wait="Saving; CarConnectivity installs and starts it next…"{% if hide %} hidden{% endif %}><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="kind" value="carconnectivity"><input type="hidden" name="connector" value="{{ cc.key }}">
@@ -20,7 +20,7 @@
             <div class="acts"><span class="group-f">{{ cc.note }} <code>{{ cc.spec }}</code> · <a href="{{ cc.docs }}">docs</a></span><button type="submit" class="btn primary" {% if not vault_ready or connector %}disabled{% endif %}>Add</button></div>
           </form>{% endmacro %}
 {% block section %}
-{% if connector and cc_rows %}<p class="notice warn" role="status">CarConnectivity is not running, so Lucid and other-brand accounts cannot sign in or update. Start it: <code>docker compose -f stack/docker-compose.yml up -d cc</code></p>{% endif %}
+{% if connector and cc_rows %}<p class="notice warn" role="status">CarConnectivity is not running, so Lucid and other-brand accounts cannot sign in or update. Start it: <code>{{ connector_cmd|default('docker compose -f stack/docker-compose.yml up -d cc') }}</code></p>{% endif %}
 {% if look_error %}<p class="notice err" role="alert">{{ look_error }}</p>{% endif %}
 <div class="groups">
 {% for c in (cars or []) %}{% set p = c.pack %}{% set idn = c.get('ident') %}
@@ -100,13 +100,20 @@
     <div class="empty">No accounts yet · add one below</div>
   {% endfor %}
   </div>
-  {% for src in (sources or []) %}<form id="src-test-{{ src.id }}" method="post" action="{{ root }}/settings/sources/{{ src.id }}/test" data-wait="Testing…" hidden><input type="hidden" name="csrf_token" value="{{ csrf }}"></form><form id="src-rm-{{ src.id }}" method="post" action="{{ root }}/settings/sources/{{ src.id }}/remove" hidden><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endfor %}
+  {% for src in (sources or []) %}<form id="src-test-{{ src.id }}" method="post" action="{{ root }}/settings/sources/{{ src.id }}/test" data-wait="Testing…" hidden><input type="hidden" name="csrf_token" value="{{ csrf }}"></form><form id="src-rm-{{ src.id }}" method="post" action="{{ root }}/settings/sources/{{ src.id }}/remove" data-power="always" hidden><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endfor %}
   {% if unmoved %}<form id="src-move" method="post" action="{{ root }}/settings/sources/move" data-wait="Checking each source, then moving them in…" hidden><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endif %}
 </section>
 
 <section class="group addsrc" id="add">
   <h2 class="sec">Add a source {% call i.info("How they are kept") %}Each is tested, then sealed with your install's key. To import a history, see docs/sources.md.{% endcall %}</h2>
   <div class="group-b">
+    <details class="set-x" id="add-lucid"{% if source_pane == 'add-lucid' %} open data-err{% endif %}><summary class="set-row"><span class="set-l">Lucid<span class="set-s">Only its sign-in token is kept, never the password</span></span></summary>
+      <form class="set-p" id="pane-lucid" method="post" action="{{ root }}/settings/sources" data-wait="Signing in to Lucid…"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="kind" value="lucid">
+        {{ noconn() }}{{ paneerr('add-lucid') }}
+        <div class="set-row stack"><label class="set-l" for="add-lu-email">Lucid email</label><input class="field wide" id="add-lu-email" type="email" name="email" autocomplete="username" required></div>
+        <div class="set-row stack"><label class="set-l" for="add-lu-pw">Password</label><input class="field wide" id="add-lu-pw" type="password" name="password" autocomplete="current-password" required></div>
+        <div class="acts">{% if connector %}<span class="muted small">Waiting for CarConnectivity</span>{% endif %}<button type="submit" class="btn primary" {% if not vault_ready or connector %}disabled{% endif %}>Sign in</button></div></form>
+    </details>
     <details class="set-x" id="add-tesla"><summary class="set-row"><span class="set-l">Tesla<span class="set-s">Direct, with your own developer app</span></span></summary>
       <div class="set-p" id="pane-tesla"><div class="acts"><a class="btn primary" href="{{ root }}/settings/sources/tesla">Connect Tesla</a></div></div>
     </details>
@@ -122,14 +129,7 @@
         <div class="set-row stack"><label class="set-l" for="add-tm-url">TeslaMate database</label><input class="field wide" id="add-tm-url" type="password" name="url" autocomplete="off" required placeholder="postgresql://teslamate:…@host:5432/teslamate"></div>
         <div class="acts"><button type="submit" class="btn primary" {% if not vault_ready %}disabled{% endif %}>Test and add</button></div></form>
     </details>
-    <details class="set-x" id="add-lucid"{% if source_pane == 'add-lucid' %} open data-err{% endif %}><summary class="set-row"><span class="set-l">Lucid<span class="set-s">Only its sign-in token is kept, never the password</span></span></summary>
-      <form class="set-p" id="pane-lucid" method="post" action="{{ root }}/settings/sources" data-wait="Signing in to Lucid…"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="kind" value="lucid">
-        {{ noconn() }}{{ paneerr('add-lucid') }}
-        <div class="set-row stack"><label class="set-l" for="add-lu-email">Lucid email</label><input class="field wide" id="add-lu-email" type="email" name="email" autocomplete="username" required></div>
-        <div class="set-row stack"><label class="set-l" for="add-lu-pw">Password</label><input class="field wide" id="add-lu-pw" type="password" name="password" autocomplete="current-password" required></div>
-        <div class="acts">{% if connector %}<span class="muted small">Waiting for CarConnectivity</span>{% endif %}<button type="submit" class="btn primary" {% if not vault_ready or connector %}disabled{% endif %}>Sign in</button></div></form>
-    </details>
-    <details class="set-x" id="add-carconnectivity"{% if source_pane and source_pane.startswith('cc-') %} open{% endif %}><summary class="set-row"><span class="set-l">Other brand<span class="set-s">Through a CarConnectivity connector</span></span></summary>
+    <details class="set-x" id="add-carconnectivity"{% if source_pane and source_pane.startswith('cc-') %} open{% endif %}><summary class="set-row"><span class="set-l">Other brands (untested)<span class="set-s">Through a CarConnectivity connector</span></span></summary>
       <div class="set-p" id="pane-carconnectivity">
         {{ noconn() }}
         <div class="group-f">Sign-in sealed, handed only to CarConnectivity {% call i.info("How it is added") %}CarConnectivity installs the brand's plugin at the release shown, signs in and restarts. Place lookups are rounded to about 100 m.{% endcall %}</div>

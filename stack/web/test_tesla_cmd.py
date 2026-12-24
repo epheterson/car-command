@@ -101,6 +101,14 @@ def test_already_in_that_state_is_a_success():
     assert r.ok and r.detail == "It already was."
 
 
+def test_a_refused_remove_is_done_and_its_wording_is_logged(caplog):
+    p, _ = proxy((200, {"response": {"result": False, "reason": "schedule_not_found"}}))
+    with caplog.at_level("WARNING", logger="carcommand.tesla_cmd"):
+        r = p.send("tok", VIN, "sched_charge_off", tc.Schedule())
+    assert r.ok and r.detail == "It already was."
+    assert "remove_charge_schedule refused, taken as done: 'schedule_not_found'" in caplog.text and VIN not in caplog.text
+
+
 def test_a_proxy_that_does_not_answer_is_unavailable():
     p, _ = proxy(httpx.ConnectError("refused"))
     with pytest.raises(tc.Unavailable, match="proxy"):

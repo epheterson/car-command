@@ -21,6 +21,11 @@ MAX_CONSECUTIVE_FAILURES = 3
 # Stopped after three failures, the builder tries again by itself after this long, so a
 # night of bad luck (a mirror down, a full disk since cleared) does not stop it for good.
 STOPPED_RESET = timedelta(hours=24)
+# The tile build streams through tiles on disk, but each thread keeps its own cache of them (1 GB by
+# default) and Valhalla starts a thread per core. Northern and Southern California, Nevada and Oregon
+# (1.7 GB of extracts): 10 threads at 1 GB were killed at 8 GB; 2 at 1 GB took 307 s and 3.0 GB;
+# 4 at 100 MB took 230 s and 1.8 GB.
+BUILD_THREADS, BUILD_CACHE = 4, 100_000_000
 # Build inputs that serve nothing once the tiles and the place index exist.
 INTERMEDIATES = ("merged.osm.pbf", "places.osm.pbf", "places.geojsonseq")
 # A build needs room for the merged extract, the tiles and the place export beside the
@@ -40,6 +45,11 @@ def _text(x) -> str:
     if x is None:
         return ""
     return x if isinstance(x, str) else x.decode(errors="replace")
+
+
+def _out_of_memory(err: Exception) -> bool:
+    """The kernel killed the step: with no one else sending SIGKILL here, it ran out of memory."""
+    return isinstance(err, subprocess.CalledProcessError) and err.returncode in (-9, 137)
 
 
 def _append_log(log: Path, argv: list[str], out, err) -> None:
@@ -151,6 +161,8 @@ class Builder:
         now = self.now()
         with self.lock:
             if self.state.failures >= MAX_CONSECUTIVE_FAILURES:
+                if self.state.build.get("out_of_memory"):
+                    return "stopped"  # the same regions would be killed again tomorrow: wait for a change or a Retry
                 since = self.state.stopped_since
                 if since is None:
                     # stopped before this was recorded: count the day from now
@@ -282,10 +294,11 @@ class Builder:
             shutil.rmtree(out)
         except OSError as e:
             LOG.warning("could not remove failed build %s: %s", out, e)
+        killed = _out_of_memory(err)
         if isinstance(err, subprocess.CalledProcessError):
             last_nonempty = next((ln for ln in reversed(lines) if ln.strip()), "")
             cmd = err.cmd[0] if err.cmd else "?"
-            detail = f"{cmd}: {last_nonempty}"[:200]
+            detail = f"{cmd} ran out of memory: give the maps container more, or drop a region" if killed else f"{cmd}: {last_nonempty}"[:200]
             result = f"failed: {cmd}"
         else:
             detail = f"{err.__class__.__name__}: {err}"[:200]
@@ -295,7 +308,7 @@ class Builder:
             self.attempt += 1
             self.state.failures += 1
             self._note_stopped()
-            self.state.build = {"status": "failed", "version": prior_version, "error": detail}
+            self.state.build = {"status": "failed", "version": prior_version, "error": detail, "out_of_memory": killed}
             self.state.save()
         return result
 
@@ -340,7 +353,22 @@ class Builder:
         merged = out / "merged.osm.pbf"
         self._exec(["osmium", "merge", *pbfs, "-o", str(merged), "--overwrite"], out)
         cfg = out / "valhalla.json"
-        self._exec(["valhalla_build_config", "--mjolnir-tile-dir", str(out / "tiles"), "--mjolnir-tile-extract", str(out / "tiles.tar"), "-o", str(cfg)], out)
+        self._exec(
+            [
+                "valhalla_build_config",
+                "--mjolnir-tile-dir",
+                str(out / "tiles"),
+                "--mjolnir-tile-extract",
+                str(out / "tiles.tar"),
+                "--mjolnir-concurrency",
+                str(BUILD_THREADS),
+                "--mjolnir-max-cache-size",
+                str(BUILD_CACHE),
+                "-o",
+                str(cfg),
+            ],
+            out,
+        )
         self._quiet_logging(cfg)
         self._exec(["valhalla_build_tiles", "-c", str(cfg), str(merged)], out)
         filtered = out / "places.osm.pbf"

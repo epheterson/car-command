@@ -26,6 +26,8 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import zonelist
+
 from history import fill_after_import, write_history
 from teslafi_import import USABLE_KWH, model_from_vin
 
@@ -33,7 +35,7 @@ LOG = logging.getLogger("carcommand.teslafi_history")
 HISTORY = os.environ.get("TESLAFI_HISTORY_URL", "https://www.teslafi.com/history.php")
 GAP = timedelta(hours=36)  # the feed's own rolling window covers anything shorter
 DC_TYPES = ("Tesla", "MCSingle", "Combo", "CCS", "CHAdeMO")
-DEFAULT_TZ = ZoneInfo(os.environ.get("TZ", "America/Los_Angeles"))
+DEFAULT_TZ = zonelist.zone(os.environ.get("TZ"))
 
 
 def import_id(vin: str) -> str:

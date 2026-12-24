@@ -43,6 +43,8 @@ class Conn:
             return Result([(self.db.live if "LIKE" in s else self.db.floor,)])
         if s.startswith("SELECT last_at FROM cc_imports"):
             return Result([(self.db.resume,)] if self.db.resume else [])
+        if s.startswith("SELECT start_date, destination_date FROM trips"):
+            return Result(self.db.spans)
         if s.startswith("SELECT value FROM cc_state"):
             return Result([(self.db.choice,)] if self.db.choice else [])
         if s.startswith("SELECT at, record FROM cc_tesla_raw"):
@@ -79,6 +81,7 @@ class DB:
     def __init__(self, raw=(), floor=None, resume=None, live=None, choice=None):
         self.raw, self.floor, self.resume, self.live, self.choice = list(raw), floor, resume, live, choice
         self.sql, self.batches, self.notes, self.commits, self.old, self.down = [], [], {}, 0, 0, False
+        self.spans = []  # the stored drives, as (start, end)
 
     def connect(self):
         return Conn(self)
@@ -324,6 +327,32 @@ def test_each_car_is_rebuilt_once_an_hour_and_one_failure_does_not_stop_the_othe
     assert "bad record" in s.results[ALPHA][1] and s.results[BRAVO][1] is None
 
 
+def test_a_drive_that_ends_is_rebuilt_minutes_after_not_on_the_hour(monkeypatch):
+    """11-25: a Model Y out since morning read "stayed put" on Now, its drive waiting for the hourly rebuild."""
+    clock = {"t": NOW}
+    s = tesla_live.TeslaStream(connect=DB().connect, url=None, clock=lambda: clock["t"])
+    s.vins = {ALPHA, BRAVO}
+    seen = []
+    monkeypatch.setattr(s, "rebuild", lambda vin, now: seen.append((vin, now)))
+    monkeypatch.setattr(s, "prune", lambda now: 0)
+    s.tick()
+    seen.clear()
+    s.handle(frames(payload(0, Gear="ShiftStateD", VehicleSpeed=30.0)))
+    s.handle(frames(payload(10, Gear="ShiftStateP", VehicleSpeed=0.0)))
+    parked = T0 + timedelta(minutes=10)
+    clock["t"] = parked + timedelta(minutes=2)
+    s.tick()
+    assert seen == [], "not yet: the replay has not called the drive over"
+    clock["t"] = parked + tesla_live.ENDED_WAIT
+    s.tick()
+    s.tick()
+    assert seen == [(ALPHA, clock["t"])], "once, the car that drove only"
+    s.handle(frames(payload(11, Gear="ShiftStateP")))
+    clock["t"] += timedelta(minutes=10)
+    s.tick()
+    assert len(seen) == 1, "staying parked is no new end"
+
+
 def test_old_raw_records_go_a_batch_at_a_time():
     db = DB()
     db.old = 700
@@ -466,3 +495,11 @@ def test_a_restart_restores_each_cars_last_word_and_writes_nothing():
     c = s.carried[ALPHA]
     assert c["Locked"] is True and c["ChargeLimitSoc"] == 80.0 and c["_at"] == T0 + timedelta(minutes=2)
     assert not s.moved and not db.batches  # no position written, nothing stored again
+
+
+def test_a_rebuild_opens_before_a_stored_drive_it_would_have_cut(written):
+    db = DB(raw=a_day()[len(commute(start=0)) :])  # the second drive on, with no sleep before it to open at
+    drive = (T0 + timedelta(hours=9), T0 + timedelta(hours=9, minutes=8))
+    db.spans = [drive]
+    stream(db).rebuild(ALPHA, drive[0] + timedelta(hours=36, minutes=3))  # 36 hours back is three minutes into it
+    assert [(t["start_date"], t["destination_date"]) for t in written[0]["out"]["trips"]][0][0] <= drive[0] + timedelta(minutes=1)

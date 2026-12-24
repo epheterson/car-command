@@ -1,4 +1,4 @@
-"""A demo car: six weeks of a fictional Model 3 around Springfield, as a TeslaFi export.
+"""A demo car: six weeks of a fictional Lucid Gravity around Springfield, as a TeslaFi-format export.
 
 For screenshots that show no real street, and for a stranger's first look at an empty
 install: `make demo` generates the export and imports it, so every page fills in with a
@@ -26,14 +26,14 @@ from functools import cache
 from pathlib import Path
 from datetime import datetime, timedelta
 
-VIN = "5YJ3E1EA0JF000001"
+VIN = "7UUG1CAB0SA000001"  # a Lucid's maker code (7UU) and a fictional serial: teslafi_load reads the make from it
 NAME = "Comet"
-MODEL = "model3"
-PAINT = "deepblue"
-VERSION = "2026.20.6"
-CAPACITY_KWH = 75.0
-RATED_MI_AT_100 = 310.0
-WH_PER_MI = 255.0
+MODEL = "Gravity Grand Touring"
+PAINT = "auroragreen"
+VERSION = "3.4.1"
+CAPACITY_KWH = 120.0
+RATED_MI_AT_100 = 440.0
+WH_PER_MI = 250.0  # about 3.5 mi/kWh over a year: 4 in summer, 3.3 in a cold November
 TICKS = 4  # rows a minute while driving
 MILES_A_YEAR = 4_400  # about what the commute and the weekends add up to
 NOISE_SEED = 7919  # the pack estimate's wobble has a stream of its own
@@ -63,9 +63,9 @@ LEGS = [
 # The long Sunday drives of the older history: through these, starting and ending at Home.
 LOOPS = (("Airport", "Home", "Lake"), ("Lake", "Home", "Airport"), ("Work", "Grocery", "Home", "Lake"), ("Lake", "Home", "Grocery"))
 # The demo's home plan, so its charges have a cost on an install that has none: off-peak
-# $0.40, part-peak $0.60 3-4pm all year and 9-10pm outside June-September, peak $0.63 4-9pm.
+# $0.16, part-peak $0.24 3-4pm all year and 9-10pm outside June-September, peak $0.32 4-9pm.
 PLAN_NAME = "Springfield EV"
-RATES = [{"from": "2000-01-01", "off_peak": 0.40, "part_peak": 0.60, "peak": 0.63}]
+RATES = [{"from": "2000-01-01", "off_peak": 0.16, "part_peak": 0.24, "peak": 0.32}]
 SCHEDULE = [
     {"period": "peak", "days": "all", "start": 16, "end": 21, "months": None},
     {"period": "part_peak", "days": "all", "start": 15, "end": 16, "months": None},
@@ -103,7 +103,6 @@ COLUMNS = [
     "sentry_mode",
     "is_climate_on",
     "fan_status",
-    "SelfDrivingMilesSinceReset",
 ]
 
 
@@ -131,11 +130,10 @@ def drain_factor(temp_f: float, mph: float, winter_tires: bool = False) -> float
 
 
 def version_for(d, prev: str | None = None) -> str:
-    """A believable version name for an update that lands on day `d`: the build is a couple
-    of months older than the day it arrives, and always newer than `prev`, the one it
-    replaces (two updates in one fortnight's build take the next point release)."""
-    year, week, _ = (d - timedelta(days=70)).isocalendar()
-    name = f"{year}.{max(2, week // 2 * 2)}.{d.day % 9 + 1}"
+    """A believable Lucid software version for an update that lands on day `d` ("3.4.1"): the
+    major follows the years, the minor the quarters, the patch the day, and it is always newer
+    than `prev`, the one it replaces."""
+    name = f"{max(1, d.year - 2022)}.{(d.month - 1) // 3 + 1}.{d.day % 5}"
     if prev and _vkey(name) <= _vkey(prev):
         y, w, n = _vkey(prev)
         name = f"{y}.{w}.{n + 1}"
@@ -213,7 +211,6 @@ class Car:
         self.charge_no = 0
         self.sleep_no = 0
         self.rows: list[dict] = []
-        self.fsd = 1_204.0
         self.version = VERSION
         self.light = False  # older history: fewer rows, same story
         self.winter = False
@@ -266,13 +263,12 @@ class Car:
             "sentry_mode": "False",
             "is_climate_on": "False",
             "fan_status": "0",
-            "SelfDrivingMilesSinceReset": f"{self.fsd:.1f}",
         }
         base.update(kw)
         self.rows.append(base)
 
     def guard(self, until: datetime) -> None:
-        """Parked with Sentry on until `until`: awake the whole time, a row every 5 minutes,
+        """Parked with Halo Secure on until `until`: awake the whole time, a row every 5 minutes,
         draining faster than asleep."""
         while self.t < until:
             self.level -= 0.03
@@ -302,7 +298,7 @@ class Car:
             self.t += timedelta(minutes=step)
         self.t = until
 
-    def drive(self, to: str, fsd: bool = False, via: tuple = (), pace: tuple = (24, 34), top: float = 68) -> None:
+    def drive(self, to: str, via: tuple = (), pace: tuple = (24, 34), top: float = 68) -> None:
         road = loop(self.place, *via, to) if via else route(self.place, to)
         miles = road.miles
         self.drive_no += 1
@@ -325,8 +321,6 @@ class Car:
             step = miles / steps if k else 0
             self.odometer += step
             self.level -= step * wh / (self.pack_kwh() * 1000) * 100
-            if fsd:
-                self.fsd += step
             self.row(shift_state="D", speed=f"{speed:.0f}", power=f"{(speed * 0.55 - (18 if m % 7 == 3 else 0)):.0f}", heading=f"{heading:.0f}", driveNumber=str(self.drive_no), inside_tempF=str(70))
             self.t += timedelta(seconds=60 // ticks)
         self.at, self.place = PLACES[to], to
@@ -346,12 +340,12 @@ class Car:
             self.row(
                 charging_state="Charging",
                 charger_power=f"{kw_now:.0f}",
-                charger_voltage="240" if not fast else "400",
-                charger_actual_current=f"{kw_now * 1000 / 240:.0f}" if not fast else f"{kw_now * 1000 / 400:.0f}",
+                charger_voltage="240" if not fast else "800",
+                charger_actual_current=f"{kw_now * 1000 / 240:.0f}" if not fast else f"{kw_now * 1000 / 800:.0f}",
                 charge_energy_added=f"{added:.2f}",
                 chargeNumber=str(self.charge_no),
                 fast_charger_present="True" if fast else "False",
-                fast_charger_type="Tesla" if fast else "<invalid>",
+                fast_charger_type="CCS" if fast else "<invalid>",
             )
             self.t += timedelta(minutes=step_min)
         self.row(charging_state="Complete", charge_energy_added=f"{added:.2f}", chargeNumber=str(self.charge_no))
@@ -405,7 +399,7 @@ def generate(days: int = 42, seed: int = 7, end: datetime | None = None, years: 
         if weekday < 5:
             car.sleep_until(datetime.combine(d, datetime.min.time()) + timedelta(hours=7, minutes=rng.randint(35, 55)))
             car.precondition()
-            car.drive("Work", fsd=rng.random() < 0.6)
+            car.drive("Work")
             car.sleep_until(datetime.combine(d, datetime.min.time()) + timedelta(hours=17, minutes=rng.randint(5, 50)))
             if rng.random() < 0.35:
                 car.drive("Grocery")
@@ -415,22 +409,22 @@ def generate(days: int = 42, seed: int = 7, end: datetime | None = None, years: 
             saturdays += 0 if car.light else 1
             car.sleep_until(datetime.combine(d, datetime.min.time()) + timedelta(hours=9, minutes=rng.randint(0, 50)))
             if saturdays == 3:
-                car.drive("Airport", fsd=True)
+                car.drive("Airport")
                 car.sleep_until(car.t + timedelta(minutes=30))
-                car.drive("Home", fsd=True)
+                car.drive("Home")
             else:
-                car.drive("Lake", fsd=rng.random() < 0.5)
-                car.guard(car.t + timedelta(hours=rng.randint(2, 4)))  # a car park by the water: Sentry on
+                car.drive("Lake")
+                car.guard(car.t + timedelta(hours=rng.randint(2, 4)))  # a car park by the water: Halo Secure on
                 if d == last_sat:
-                    car.charge(min(90.0, car.level + 14), 100.0, fast=True)
+                    car.charge(min(90.0, car.level + 14), 200.0, fast=True)
                 elif car.light and old.random() < 0.12:
-                    car.charge(min(90.0, car.level + old.uniform(10, 25)), old.choice((48.0, 72.0, 120.0, 150.0)), fast=True)
+                    car.charge(min(90.0, car.level + old.uniform(10, 25)), old.choice((60.0, 90.0, 150.0, 250.0)), fast=True)
                 car.drive("Home")
         else:
             car.sleep_until(datetime.combine(d, datetime.min.time()) + timedelta(hours=11))
             if car.light and old.random() < 0.12:
                 # a long Sunday loop through places it knows, home at the end
-                car.drive("Home", fsd=old.random() < 0.5, via=old.choice(LOOPS), pace=(30, 46), top=old.choice((70, 74, 78)))
+                car.drive("Home", via=old.choice(LOOPS), pace=(30, 46), top=old.choice((70, 74, 78)))
             elif rng.random() < 0.5:
                 car.drive("Grocery")
                 car.sleep_until(car.t + timedelta(minutes=35))
@@ -480,7 +474,7 @@ def mid_drive(now: datetime, level: float, odometer: float, frm: str = "Home", t
         car.odometer += step
         car.level -= step * WH_PER_MI / (car.pack_kwh() * 1000) * 100
         speed = 0 if m == 0 else 20 + 6 * math.sin(m)
-        car.row(shift_state="D", speed=f"{speed:.0f}", power=f"{speed * 0.55:.0f}", heading=f"{heading:.0f}", driveNumber="1", carState="Driving")
+        car.row(shift_state="D", speed=f"{speed:.0f}", power=f"{speed * 0.55:.0f}", heading=f"{heading:.0f}", driveNumber="1", carState="Driving", inside_tempF="69")
         car.t += timedelta(minutes=1)
 
     def stream(stamp: str, data: list[dict]) -> dict:

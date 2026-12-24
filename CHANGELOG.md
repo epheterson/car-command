@@ -1,10 +1,97 @@
 # Changelog
 
-Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
+Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version opens with a few **Highlights**, which become its release notes.
+
+## [0.3.0] - 2026-12-24
+
+### Highlights
+- **Security, please update:** a leftover test page could send commands to a Lucid without the usual checks. It is gone, and more settings now ask for your PIN, password or passkey.
+- **Lucid Gravity, tested:** a new Lucid page says what is stored, how often it asks, and how to revoke.
+- **No lost Lucid drives:** the database plugin could stop writing after a restart. It now recovers, and drives from the gap come back.
+- **Your car's places for automations and AI:** events carry the named place, over the webhook, MQTT and MCP.
+- **Alerts when something stops answering,** the database included, and ntfy as a new channel.
+- **Truer costs:** home AC charges count charging loss where the charger measured it, so some past costs go up a little.
+- **Charging hold** can stop a charge already running, with a warning 10 minutes before.
+- **An easier first run** and a shorter Now page on a phone.
+
+### Added
+- **ntfy alerts:** add an ntfy topic as an alert channel in Settings › Alerts, on ntfy.sh or your own server, with an optional token.
+- **Service down or back:** a new alert kind, on by default. Each service you have set up is asked once a minute; one that has not answered for 10 minutes sends one alert, and another when it answers again. Home Assistant is asked with its sign-in, so a revoked token counts as down.
+- **Charges made from readings:** a run of Charging readings that no session covers becomes a charge. With nothing that measured it, its energy is the battery's rise at the car's own kWh per percent (the median of its measured charges), shown with ≈ on the charge page and used only where nothing measured.
+- **Events for automations:** each car event (started driving, arrived, parked, charging finished…) carries the car's name, the named place (never an address) and the time on the alert webhook. Over MQTT each car gets a Home Assistant event entity, and every car event goes to `PREFIX/<id>/event` whatever the alert switches say; text that can hold an address goes along only with `MQTT_LOCATION=1`.
+- **A place's visits:** `GET /api/places` and `GET /api/places/{id}/visits` (arrive, leave, which cars; no coordinates), and the MCP tool `place_visits`, which finds the place by name. A token for one car sees only that car's visits.
+- **Garage close knows the car by sight:** with a kind model in the driveway watcher (`match/kind.onnx`), a car seen pulling out that looks like the opener's kind of car closes the door at once, whatever the car itself has reported yet. Another car of the house moving still vetoes, until the opener's car reports moving too, and a car that clearly is not the opener's never closes the door just because the opener's car was unlocked.
+- **Charging hold, stop a charge already running:** a switch per car. A charge still running at home 10 minutes before the hold begins is said, then paused as it begins (by default a charge running then is left to finish). Start it again after and it's left alone.
+- **Lucid docs:** `docs/lucid.md` (what is stored, polling, wake, revoke), platform notes, a Limits section, and the Tesla easy path with a measured Fleet API cost.
+
+### Changed
+- **Add a source:** the other-brand forms sit behind one closed row, Other brands (untested).
+- **Wording:** the comparison car burns gas with miles and dollars and petrol otherwise, and two records held by one drive are on two lines.
+- **Battery:** the lifetime loss and trend wait for 20 charges to 60% or more spread over 90 days, and the page says from when.
+- **Stats:** the month table that repeated the tiles is gone; last month's and the average's figures show when you hover the change on a tile.
+- **Now:** a day with nothing says nothing, odometer and software are one small line, and on a phone blank maps give way to one line, so recent drives sit higher.
+- **Settings:** the Tesla API usage card and Supercharger prices show only on an install with a Tesla or a Tesla app.
+- **The demo car is a Lucid Gravity Grand Touring**; the README's GIF, stills and social card are re-recorded of it.
+- **Alerts:** "Set off" is "Started driving".
+- **Tesla stream:** a drive that ends is rebuilt minutes after, not on the hour, so Now stops saying "stayed put" for a car that is out.
+- **Garage:** the door closes only behind the car that opened it, never another car of the house pulling out; an arrival's open also watches for a pull-out; a car on in Park at home with the door open keeps the camera watching, up to half an hour; a close the door does not obey is reported after 45 s, and a door stuck "opening" or "closing" for a minute counts as open.
+- **Dependencies:** pypdf 7.2 (a crafted PDF could use up memory), FastAPI 0.167, uvicorn 0.56, psycopg 3.3.10, httpx 0.29, paho-mqtt 2.2 and the rest of the Python minor updates; Tailscale 1.106.4; Valhalla 3.9.3; the workflows' actions.
+- **The connector watches its database plugin:** the supervisor reads the plugin's health each minute and starts CarConnectivity again when it has been silent for two minutes (at most every 15 minutes, since each start is a sign-in). The container's healthcheck reads the same.
+- **The driveway camera** cuts the car from the full 1080p frame, and can record the street a few times a day (`DRIVEWAY_SAMPLES`).
+- **README:** one line per feature; Compose, the demo and the detail are in docs/install.md. Screenshots re-recorded with their maps drawn.
+
+### Fixed
+- **Local maps** build with four threads and a small cache each instead of every core with 1 GB each, so four large regions build in about 2 GB instead of being killed for memory; the maps container has a memory limit (`MAPS_MEMORY`, 4 GB), and a build that still runs out says so and waits for a change instead of trying again every day.
+- **Restore** stops the connector as well as the site, puts the database back in one step or not at all, and leaves the connector able to write to it.
+- **Stats tabs on a phone:** the tabs wrap onto a second line, so Software and Service are no longer off the edge.
+- **Fast-charge prices:** a price that is not set reads "add price" instead of showing an example figure, and a fast charge with no price links to it.
+- **First run:** adding your car's source is the first step (Lucid is first in the list), a new source says it is waiting for the first reading, a failed Lucid sign-in says why, and a one-container install is no longer told to run Docker Compose.
+- **Charge hold** no longer stops a charge you started again by hand; it retries only a stop the car refused.
+- **Events and MCP never carry a place the site named itself** (often a street): only names you gave go out with location off, and `place_visits` offers the site's own names only to a token with coordinates.
+- **Tessie import:** a month with more drives or charges than one answer holds is loaded in full, or stops with an error, instead of quietly dropping the rest.
+- **Garage:** a car driving away from home is not watched again by the camera; a close not checked for ten minutes is no longer reported as "did not close" against a later door; with no passkey enrolled, the garage switch shows the site's message instead of "One moment…".
+- **Powerwall relay:** a minute that failed to save is kept and saved with the next.
+- **Drive rebuild:** a lost-signal drive that ends in a stationary tail keeps its mark, so its open trip is closed.
+- **Hiding or unhiding a drive** updates the car's recent Wh/mi at the next refresh, not up to a day later.
+- **Renaming a car** no longer saves the " (1234)" VIN tail shown to tell two same-named cars apart.
+- **Settings:** the Tesla API chart names its credit line; the fuel price says what blank means; an info icon no longer wraps onto a line of its own on phones.
+- **Drives during a silent database plugin:** the plugin's silences are filled from the recorder, including a state row it stretched over them when it came back.
+- **Postgres dropped every connection** when a health check timed out (the orphaned check exited as if a backend had crashed; 30 times in a few days on one install). It now runs under an init, as the one-container image already did.
+- **Old time zone names** (`TZ=US/Pacific`) work again: the images' Linux no longer carries them, and the site did not start with one set. Each now means the zone's current name.
+- **Against gas:** a month that cost more than the gas car says "$6 more", without a minus sign as well.
+- **The data check** says "readings arrive but nothing logged" within the hour, where it said nothing for a day; only for connectors that keep the car's state current.
+- A live history rebuild no longer cuts short a drive or charge that straddles the edge of its window.
+- Stats, efficiency and drive costs use a drive's own reported energy and price drives as the drive list does, so the two agree.
+- Stats and the petrol comparison leave out hidden charges and charges under the minimum set in Settings, as the lists do.
+- An AC home charge the charger's own volts and amps measured is priced on what the charger delivered, charging loss included; billed and typed-in prices are unchanged.
+- A car logged only by the connector gets drive costs once it has a priced home charge.
+- Merging drives adds up their self-driving miles and energy, splitting shares them by distance, and Undo puts them back.
+- A tag or a hide on a recent no-signal drive stays on it when the history is rebuilt.
+- Positions, events and the garage arrival no longer wait while alerts are sent or drives are worked out, and each position is stamped when it was read.
+- A second car on the connector now gets its route, runs, raw readings and charge meter.
+- With the database down, the health check answers 503 and the alert names the database, not CarConnectivity.
+- A page asks the connector and the places table once instead of several times over.
+- Saving a form no longer holds up every other page while the database answers.
+
+### Security
+- **The command check page is gone** (`/check/<VIN>`): it sent a Lucid's commands, keyless driving among them, without the checks every other command passes (commands switched on, the owner, the PIN or passkey, the rate limit, the alert). Anyone signed in could use it, and anyone who could reach a site with sign-in off.
+- Allowing an app to connect and turning on place sharing for a token now need the owner and a fresh PIN, password or passkey.
+- Adding or removing an alert channel, linking Home Assistant, setting the garage to close and removing a car source need the owner and the same confirmation; a removed channel is told so.
+- Linking Home Assistant again keeps the door you chose.
+- Strangers' failed sign-ins no longer hold back a known browser confirming with the PIN or password.
+- `/api/places` with a one-car token lists only the places that car has been.
 
 ## [0.2.2] - 2026-11-06
 
-The car's controls rebuilt around its state, Face ID for the commands that open or disarm a car, the house's Powerwall and garage on Now, drives recovered from no-coverage stretches, everything the Lucid connector 0.5.0 publishes, and history from Tessie, a mileage logbook, charging fees and Home Assistant over MQTT.
+### Highlights
+- **Controls:** tiles say what the car is and what a tap does; the arrow opens the full panel inside the card.
+- **Face ID or a PIN** for unlocking, the frunk and trunk, windows and disarming. Every unlock try sends an alert.
+- **The house on Now:** Powerwall (read on your own network) and the garage door.
+- **No signal:** a car out of coverage says so, and the miles driven there come back as a drive.
+- **Tesla departure schedules,** and the car's own schedules shown on Now.
+- **More from Lucid:** everything connector 0.5.0 publishes, Sentry events, Electrify America plan, charge records.
+- **New:** Tessie import, mileage logbook, idle and session fees, Home Assistant over MQTT, range at your recent efficiency.
+- **Fixes:** passkeys on Settings › Access, Sentry on TeslaFi cars, Lucid climate bouncing back on, the garage watching again for a late car, Powerwall energy halving, and more.
 
 ### Added
 - **Controls you read before you tap:** the car card's tiles are short: the lock and climate say what the car is (Locked, On · 68°), the frunk, trunk, windows and charge tiles are titled by name with an icon that shows their state (a vented window, an open trunk, a struck plug), and under each, what a tap does. One-tap commands (flash, honk, wake, keyless driving, HomeLink) and a tabbed panel for charging, climate, seats, security, lights and media sit behind a slim arrow, the last row of the tiles, and open within the card. Values are set with steppers and sent a moment after the last tap; the command log is a compact list that says who sent each command.

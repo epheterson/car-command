@@ -1,6 +1,6 @@
 """The charging hold, tick by tick: pure, no clock, no car."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import charge_hold as ch
@@ -87,11 +87,25 @@ def test_started_by_hand_after_the_stop_is_let_go_and_not_restarted_at_midnight_
     assert steps[3].memory.let_go and steps[-1].memory == ch.Memory()
 
 
-def test_a_stop_that_does_not_take_is_sent_again_once_then_said():
-    steps = run([(at(18), car()), (at(18, 10), car()), (at(18, 12), car()), (at(18, 14), car()), (at(18, 18), car()), (at(18, 30), car())])
-    assert [s.action for s in steps] == [None, "stop", None, "stop", None, None]
-    assert steps[4].kind == "command" and "after two stops" in steps[4].say
-    assert steps[5].say is None, "said once"
+def test_a_charge_the_owner_resumed_is_never_stopped_again():
+    # Real timeline: stopped, resumed by hand within the minute, so no tick ever saw it stopped.
+    t0 = datetime(2026, 10, 11, 9, 2, 1, tzinfo=TZ)
+    day = {"from": "06:00", "until": "00:00"}
+    ticks = [(t0 - timedelta(minutes=10, seconds=24), car()), (t0, car()), (t0 + timedelta(seconds=60), car()), (t0 + timedelta(seconds=180), car()), (t0 + timedelta(minutes=30), car())]
+    steps = run(ticks, cfg=day)
+    assert [s.action for s in steps] == [None, "stop", None, None, None]
+    assert steps[-1].memory.let_go and all(s.say is None for s in steps[2:])
+
+
+def test_a_stop_the_car_refused_is_tried_again_at_the_next_tick_and_said():
+    f = Fake(ok=False)
+    f.worker().tick()
+    f.clock[0] = at(18, 10)
+    f.worker().tick()
+    f.clock[0] = at(18, 11)
+    f.worker().tick()
+    assert f.sent == [("V1", "charge_stop")] * 2
+    assert f.said[0][0] == "command" and "couldn't pause" in f.said[0][1]
 
 
 def test_away_from_home_or_outside_the_hours_is_none_of_its_business():
@@ -178,3 +192,34 @@ def test_a_stop_that_fails_is_said_as_a_command_alert():
     w.tick()
     assert f.sent == [("V1", "charge_stop")]
     assert f.said == [("command", "Car Command couldn't pause Alpha charging: The car is asleep and didn't wake up.")]
+
+
+STOP = {**CFG, "stop_running": True}
+
+
+def test_a_charge_still_running_before_the_hours_is_warned_once_then_stopped_when_they_begin():
+    steps = run([(at(14, 40), car()), (at(14, 50), car()), (at(14, 51), car()), (at(14, 59), car()), (at(15, 0, s=30), car()), (at(15, 1), car("Plugged"))], cfg=STOP)
+    assert [bool(s.say) for s in steps[:4]] == [False, True, False, False], "said once, ten minutes before"
+    assert steps[1].kind == "charge_hold" and "still charging" in steps[1].say and "3 PM" in steps[1].say
+    assert [s.action for s in steps] == [None, None, None, None, "stop", None], "stopped as the hours begin, no grace"
+    assert "Paused Alpha" in steps[4].say and steps[5].memory.held
+
+
+def test_a_charge_running_when_the_hours_begin_is_left_to_finish_without_the_switch():
+    steps = run([(at(14, 50), car()), (at(15, 0, s=30), car()), (at(15, 20), car())])
+    assert [s.action for s in steps] == [None, None, None] and not any(s.say for s in steps)
+
+
+def test_started_again_by_hand_after_the_stop_it_is_left_alone():
+    steps = run([(at(14, 59), car()), (at(15, 0, s=30), car()), (at(15, 2), car("Plugged")), (at(15, 5), car()), (at(15, 30), car())], cfg=STOP)
+    assert [s.action for s in steps] == [None, "stop", None, None, None] and steps[-1].memory.let_go
+
+
+def test_no_warning_away_from_home_or_when_not_charging():
+    assert run([(at(14, 50), car(home=False))], cfg=STOP)[0].say is None
+    assert run([(at(14, 50), car("Plugged"))], cfg=STOP)[0].say is None
+
+
+def test_the_switch_is_kept_in_the_rule():
+    assert ch.rule_for({"V": {"from": "15:00", "stop_running": True}}, "V") == {"from": "15:00", "until": "00:00", "stop_running": True}
+    assert "stop_running" not in ch.rule_for({"V": {}}, "V")

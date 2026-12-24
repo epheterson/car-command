@@ -294,15 +294,18 @@ def test_an_unfinished_drive_counts_once_the_car_moves():
 
 def test_the_two_places_that_price_a_rated_mile_agree():
     """One rule, written twice: rated_mile_kwh() applies it row by row in Python, and the
-    Stats aggregation writes it into SQL because it adds up eight years in the database
-    rather than loading them. If one prefers the drive's own year and the other does not,
+    Stats and efficiency queries share it in SQL because they add up eight years in the
+    database rather than loading them. If one prefers the drive's own year and the other does not,
     the Stats table and every page beside it quietly disagree about the same drives."""
     app_src = (HERE / "app.py").read_text()
-    start = app_src.index("def summarize_sql(")
-    sql = app_src[start : app_src.index("\ndef ", start + 1)]
-    assert "cc_vehicle_year_facts vy ON vy.vin = t.vin AND vy.year = EXTRACT(year FROM t.start_date AT TIME ZONE" in sql, "the aggregation does not match the drive to its own year"
-    assert "vf.kwh_per_rated_mi IS NOT NULL" not in sql, "the aggregation still reads the all-time figure without falling back to it"
-    assert sql.count("COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi)") == 4, "every use has to fall back to the all-time figure, energy and cost alike"
+    joins = app_src[app_src.index("DRIVE_KWH_SQL = ") : app_src.index("TRIP_SELECT = ")]
+    assert "cc_vehicle_year_facts vy ON vy.vin = t.vin AND vy.year = EXTRACT(year FROM t.start_date AT TIME ZONE" in joins, "the aggregation does not match the drive to its own year"
+    assert "vf.kwh_per_rated_mi IS NOT NULL" not in joins, "the aggregation still reads the all-time figure without falling back to it"
+    assert joins.count("COALESCE(vy.kwh_per_rated_mi, vf.kwh_per_rated_mi)") == 2, "every use has to fall back to the all-time figure"
+    for name in ("summarize_sql", "_efficiency_load"):
+        start = app_src.index(f"def {name}(")
+        sql = app_src[start : app_src.index("\ndef ", start + 1)]
+        assert "{DRIVE_KWH_SQL}" in sql and "{DRIVE_KWH_JOINS}" in sql and "kwh_per_rated_mi" not in sql, f"{name} works a drive's energy out its own way"
 
     units_src = (HERE / "units.py").read_text()
     picker = units_src[units_src.index("def rated_mile_kwh(") : units_src.index("def drive_kwh(")]

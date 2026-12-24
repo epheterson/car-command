@@ -32,3 +32,13 @@ def display_names(sources: dict[str, str], overrides: dict | None) -> dict[str, 
         for vin in vins:
             out[vin] = f"{base[vin]} ({tails[vin]})"
     return out
+
+
+def without_tail(name: str, vin: str) -> str:
+    """A typed name without the ' (last digits of the VIN)' that display_names adds to tell two cars apart:
+    the rename field opens holding the shown name, and the tail is never part of what is saved."""
+    head, sep, tail = name.rpartition(" (")
+    tail = tail.removesuffix(")")
+    if sep and name.endswith(")") and head.strip() and len(tail) >= 4 and vin.upper().endswith(tail.upper()):
+        return head.strip()
+    return name

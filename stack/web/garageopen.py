@@ -172,7 +172,8 @@ class Approach:
             trip.armed, trip.go, trip.started, trip.said_no_show, trip.rewatched = True, None, None, False, 0
         elif d < home["radius_m"]:
             moving = (fix.get("mph") or 0) >= 1 or bool(fix.get("driving"))
-            if self.camera and trip.armed and not trip.go and moving and trip.rewatched < REWATCH:
+            leaving = trip.last_d is not None and d > trip.last_d + AWAY_M  # driving off from home: nothing to wait for
+            if self.camera and trip.armed and not trip.go and moving and not leaving and trip.rewatched < REWATCH:
                 # the camera looked and saw nothing, and the car is still coming (stopped short at a light, a
                 # neighbour's): look again rather than call it missed. Only a sighting starts the door.
                 trip.rewatched += 1

@@ -59,4 +59,4 @@ def test_the_stats_count_charges_and_top_ups_apart_and_wait_for_the_end(app, mon
     app.summarize_sql("V1", "month", None)
     sql = conn.sql[1]
     assert "AS charges" in sql and "AS topups" in sql and f"< {app.stats_mod.TOPUP_KWH}) AS topups" in sql
-    assert "t.session_end_date IS NOT NULL" in sql, "a charge still going is counted once it ends"
+    assert "c.session_end_date IS NOT NULL" in sql, "a charge still going is counted once it ends"

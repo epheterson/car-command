@@ -392,13 +392,14 @@
       .then(function (r) { return r.json().catch(function () { return { ok: false, said: "The site didn't answer (" + r.status + ")." }; }); });
   }
   // Safari drops a passkey sheet asked for after a round trip: the challenge is fetched ahead
-  var pkReady = null;
+  // pkNone: the site said there is no passkey to ask for (none enrolled here); the tap then goes to the site, which says what to do
+  var pkReady = null, pkNone = false;
   function canPk() { return !!(window.CCPasskey && window.PublicKeyCredential && window.isSecureContext && navigator.credentials); }
   function pkFetch() {
     var box = document.querySelector("[data-garage-on][data-raises]");
     pkReady = null;
     if (!box || box.checked || !canPk() || document.hidden) return;
-    post("/passkeys/challenge", { purpose: "step" }).then(function (o) { pkReady = o.ok ? o.options : null; }).catch(function () {});
+    post("/passkeys/challenge", { purpose: "step" }).then(function (o) { pkReady = o.ok ? o.options : null; pkNone = !o.ok; }).catch(function () {});
   }
   pkFetch();
   window.addEventListener("load", pkFetch);  // passkeys.js loads after this file; once it has, ask again
@@ -419,7 +420,7 @@
     said.textContent = "";
     function send() { return post("/garage/switch", { on: on ? "1" : "0" }, true); }
     // on, where it opens or closes the door: Face ID first, in the tap itself
-    (on && box.hasAttribute("data-raises") && canPk() ? confirmed().then(send) : send())
+    (on && box.hasAttribute("data-raises") && canPk() && !pkNone ? confirmed().then(send) : send())
       .then(function (out) {
         if (!out.ok) throw new Error(out.said || "Not saved.");
         box.blur();
@@ -504,22 +505,6 @@
   });
 })();
 
-// A phone's sub-page pills scroll sideways: the page you are on is brought into view, and an
-// edge fades where more pills sit past it, so a clipped "S" reads as more to swipe to.
-(function () {
-  var nav = document.querySelector(".subpages");
-  if (!nav) return;
-  var on = nav.querySelector("[aria-current]");
-  if (on && on.offsetLeft + on.offsetWidth > nav.clientWidth) nav.scrollLeft = on.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2;
-  function edges() {
-    nav.classList.toggle("more-l", nav.scrollLeft > 2);
-    nav.classList.toggle("more-r", nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2);
-  }
-  edges();
-  nav.addEventListener("scroll", edges, { passive: true });
-  addEventListener("resize", edges);
-})();
-
 // A link marked data-keep-scroll changes only part of a page (the Now window's 24 h / 7 d): the
 // page it loads opens where the reader was, not at the top.
 (function () {
@@ -582,6 +567,7 @@
   document.querySelectorAll("details.info").forEach(function (d) {
     var prev = d.previousSibling, first;
     if (prev && prev.nodeType === 3 && /^\s*$/.test(prev.data) && prev.previousSibling && prev.previousSibling.nodeType === 1 && prev.previousSibling.textContent.length < 24) { first = prev.previousSibling; }
+    else if (prev && prev.nodeType === 3 && /^\s*$/.test(prev.data) && prev.previousSibling && prev.previousSibling.nodeType === 1) { first = prev; }  // a long label wraps itself; only the space and the (i) are tied, so the (i) stays on its last line
     else if (prev && prev.nodeType === 3) {
       var m = prev.data.match(/(\S+)\s*$/);
       if (!m) return;

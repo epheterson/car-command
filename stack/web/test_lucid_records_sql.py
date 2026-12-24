@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+import chargestart
 import facts
 import lucidfields
 import lucidrecords
@@ -37,6 +38,7 @@ def conn(tmp_path):
         c.execute(SCHEMA)
         c.execute(facts.DDL[facts.DDL.index("CREATE TABLE IF NOT EXISTS cc_charge_facts") :])
         c.execute(billed.DDL)
+        c.execute(chargestart.DDL)
         c.execute(lucidrecords.DDL)
         c.execute("INSERT INTO charging_sessions (id, vin, session_start_date, session_end_date, charging_type) VALUES (1, 'L1', %s, %s, 'DC')", (NOW, NOW + timedelta(minutes=40)))
         c.execute("INSERT INTO charging_powers VALUES ('L1', %s, %s, 40.0)", (NOW, NOW + timedelta(minutes=40)))

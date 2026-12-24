@@ -306,6 +306,10 @@ def test_with_the_connector_down_nothing_is_saved_and_sign_in_is_disabled(bare, 
     assert r.status_code == 409 and "up -d cc" in r.text and "ConnectError" not in r.text and not store.rows
     r = client.post("/settings/sources", data=form(bare, {"kind": "carconnectivity", "connector": "cupra", "username": "a@example.com", "password": "pw-cupra-1"}))
     assert r.status_code == 409 and not store.rows
+    monkeypatch.setenv("CC_INSTALL", "one-container")
+    r = client.post("/settings/sources", data=form(bare, {"kind": "lucid", "email": "owner@example.com", "password": "hunter-lucid-1"}))
+    assert "docker restart carcommand" in r.text and "docker compose" not in r.text
+    monkeypatch.delenv("CC_INSTALL")
     bare._cache["connector_down"] = (bare.datetime.now(bare.timezone.utc), "CarConnectivity is not answering.")
     try:
         page = client.get("/settings/cars").text

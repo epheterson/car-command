@@ -260,12 +260,14 @@ def test_commands_section_reads_the_switch_tiers_and_holds_only_when_shown():
         "hold_from_5YJ3E1EA0JF000001": "16:30",
         "hold_until_5YJ3E1EA0JF000001": "nonsense",
         "hold_from_BRAVO0000000000002": "15:00",
+        "hold_stop_5YJ3E1EA0JF000001": "on",
+        "hold_stop_BRAVO0000000000002": "on",
     }
     got = sf.parse("commands", form, sf.DEFAULTS)
     assert got == {
         "commands_on": True,
         "command_tiers": {"5YJ3E1EA0JF000001": 3},
-        "charge_hold": {"5YJ3E1EA0JF000001": {"from": "16:30", "until": "00:00"}},
+        "charge_hold": {"5YJ3E1EA0JF000001": {"from": "16:30", "until": "00:00", "stop_running": True}},
     }
     assert sf.parse("commands", {"commands_shown": "1"}, sf.DEFAULTS) == {"commands_on": False}, "an unticked switch posts nothing: off"
 

@@ -1,6 +1,16 @@
 # Making the Tesla app
 
-Car Command reads a Tesla directly through Tesla's Fleet API, with a developer app of your own. **Settings › Cars and sources › Connect Tesla** (`/settings/sources/tesla`) is a five-step checklist; this page covers what each step needs.
+**The easy path is the TeslaFi or TeslaMate you already run:** add it on Settings › Cars and sources and skip this page ([sources](sources.md#tesla)). Everything here is for reading a Tesla directly through Tesla's Fleet API, with a developer app of your own. **Settings › Cars and sources › Connect Tesla** (`/settings/sources/tesla`) is a five-step checklist; this page covers what each step needs.
+
+## The checklist
+
+1. A hostname you control that serves the site over HTTPS ([reverse proxy](install.md#behind-a-reverse-proxy), [Cloudflare Access](install.md#behind-cloudflare-access)).
+2. A developer.tesla.com account with a card on file, and an app with the grants, origin, redirect and scopes in [step 1](#step-1-the-app).
+3. The app's Client ID, secret and domain, on Connect Tesla.
+4. The public key published and registered ([step 2](#step-2-the-key)): its path open to the internet with no sign-in in front of it.
+5. Sign in with Tesla ([step 3](#step-3-sign-in)).
+6. The key added to each car, from your phone near the car ([step 4](#step-4-the-key-in-each-car)).
+7. For drives and charges, the [live stream](tesla-stream.md): a Tailscale account with Funnel, under Docker Compose for now.
 
 ## What you get
 
@@ -107,4 +117,6 @@ Set up in [Tesla live stream](tesla-stream.md).
 
 ## Cost
 
-Tesla bills Fleet API requests and streamed signals to your developer account, beyond a free allowance. Without the stream, Car Command asks Tesla little: the car list and each car's key status while Connect Tesla is open, each car's identity at most once a day, and the Supercharger bills. The stream asks for a reading only when it changes by enough to matter ([details](tesla-stream.md)). The Powerwall's history import shows its estimated cost before you start.
+Tesla bills Fleet API requests and streamed signals to your developer account, beyond a monthly credit. Without the stream, Car Command asks Tesla little: the car list and each car's key status while Connect Tesla is open, each car's identity at most once a day, and the Supercharger bills. The stream asks for a reading only when it changes by enough to matter ([details](tesla-stream.md)). The Powerwall's history import shows its estimated cost before you start.
+
+Measured: two Model 3/Y cars streaming from 1 to 26 November 2026 used 381,056 streamed signals, 1,437 data requests, 2 wakes and 2 commands. At Tesla's published rates that is about US$5.45, inside Tesla's $10 monthly credit: roughly $2 to $3 a car a month. The working is in [costs](costs.md#tesla-fleet-api).

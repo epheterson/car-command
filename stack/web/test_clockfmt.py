@@ -1,6 +1,7 @@
 """The clock and date order chosen in Settings reach every place a time or date is worded."""
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import jinja2
@@ -162,7 +163,7 @@ def test_the_plan_hours_and_a_scheduled_charges_answer_follow_the_clock():
 
 def test_a_time_box_placeholder_follows_the_clock_set_after_the_template_compiled():
     """'21:00'|tod on a constant was folded once, at compile time, so the 24-hour setting never reached it."""
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader("templates"))
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(Path(__file__).parent / "templates")))
     filters.register(env, clock="12")
     page = env.from_string('{% import "_settings.html" as s %}{{ s.time("t", "07:00", "Quiet") }}{{ "13:05"|tod }}{{ 14|hour }}')
     assert 'placeholder="9:00 PM"' in page.render() and 'value="7:00 AM"' in page.render()

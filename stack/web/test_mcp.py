@@ -146,6 +146,7 @@ def fake(calls=None):
         },
     }
     rep = {
+        "ready": True,
         "now": 301.2,
         "first": 310.0,
         "best": {"full": 312.0},
@@ -264,6 +265,7 @@ def test_tools_list_names_every_tool_and_marks_each_read_only():
         "records",
         "top_routes",
         "top_places",
+        "place_visits",
         "software_versions",
     ]
     for t in tools:
@@ -689,7 +691,7 @@ def test_server_discover_names_what_is_spoken_and_what_is_offered():
 
 def test_a_modern_request_needs_no_initialize_and_its_results_say_complete():
     code, body = modern("tools/list")
-    assert code == 200 and body["result"]["resultType"] == "complete" and len(body["result"]["tools"]) == 12
+    assert code == 200 and body["result"]["resultType"] == "complete" and len(body["result"]["tools"]) == 13
     code, body = modern("tools/call", {"name": "list_cars", "arguments": {}})
     assert code == 200 and body["result"]["resultType"] == "complete" and json.loads(body["result"]["content"][0]["text"]) == [{"name": "Alpha"}, {"name": "Bravo"}]
 
@@ -740,7 +742,7 @@ def test_a_modern_header_without_the_meta_is_a_mismatch_not_a_legacy_request():
 def test_the_legacy_era_still_works_with_or_without_its_version_header():
     for h in ({}, {"mcp-protocol-version": "2025-11-25"}, {"mcp-protocol-version": "2025-03-26"}):
         code, body = rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=h, status=True)
-        assert code == 200 and "resultType" not in body["result"] and len(body["result"]["tools"]) == 12
+        assert code == 200 and "resultType" not in body["result"] and len(body["result"]["tools"]) == 13
     assert rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})["result"]["protocolVersion"] == "2025-11-25"
     assert rpc({"jsonrpc": "2.0", "id": 1, "method": "resources/list"}, status=True)[0] == 200, "an unknown legacy method is a JSON-RPC error on a 200, as before"
 
@@ -860,3 +862,35 @@ def test_an_mcp_token_past_its_date_stops_like_a_revoked_one(site):
     assert post(site, {"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 401
     app.TOKENS[auth.token_hash(TOKEN)]["expires_at"] = datetime.now(timezone.utc) + timedelta(days=1)
     assert post(site, {"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 200
+
+
+def test_place_visits_finds_the_place_by_name_and_keeps_to_the_token_car():
+    import dataclasses
+
+    seen = []
+    spots = [{"id": 60, "name": "Springfield Winery"}, {"id": 61, "name": "Springfield Winery Annex"}, {"id": 62, "name": "Shelbyville Cellars"}]
+    rows = [{"arrive": "2026-10-11T14:12:00-07:00", "leave": "2026-10-11T16:10:00-07:00", "cars": ["Alpha"]}]
+    data = dataclasses.replace(fake(), places=lambda: spots, visits=lambda pid, vin: seen.append((pid, vin)) or rows)
+    err, r = call(data, "place_visits", {"place": "springfield winery"})
+    assert not err and r["place"] == "Springfield Winery" and r["visits_total"] == 1 and r["rows"] == rows and seen[-1] == (60, None), "a whole name wins over a longer one"
+    err, r = call(data, "place_visits", {"place": "shelby"})
+    assert not err and r["place"] == "Shelbyville Cellars", "a unique part of a name"
+    err, msg = call(data, "place_visits", {"place": "Springfield W"})
+    assert err and "matches 2 places" in msg
+    err, msg = call(data, "place_visits", {"place": "Capital City"})
+    assert err and "no place" in msg
+    call(data, "place_visits", {"place": "Shelbyville Cellars"}, Scope(vin=BRAVO))
+    assert seen[-1] == (62, BRAVO), "a car's token sees only that car's visits"
+
+
+def test_place_visits_keeps_the_sites_own_street_names_to_a_token_with_coordinates():
+    import dataclasses
+
+    spots = [{"id": 70, "name": "Elm Street, Springfield", "auto": True}, {"id": 71, "name": "Elmwood Park", "auto": False}]
+    data = dataclasses.replace(fake(), places=lambda: spots, visits=lambda pid, vin: [])
+    err, r = call(data, "place_visits", {"place": "Elm"})
+    assert not err and r["place"] == "Elmwood Park", "a street the site named is not offered without coordinates"
+    err, msg = call(data, "place_visits", {"place": "Elm Street"})
+    assert err and "no place" in msg and "Elm Street" in msg
+    err, msg = call(data, "place_visits", {"place": "Elm"}, Scope(coords=True))
+    assert err and "matches 2 places" in msg, "with coordinates, every place"

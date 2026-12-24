@@ -91,6 +91,12 @@ def test_a_tap_on_the_site_sends_through_the_proxy_and_is_logged(site, client): 
     assert site["alerts"] == [], "a tier 1 command is logged, not announced"
 
 
+def test_the_command_check_page_is_gone(site, client):  # noqa: F811
+    # it sent the connector's commands, keyless driving among them, past every guard here (2026-12-22)
+    assert client.get(f"/check/{LUCID}").status_code == 404
+    assert not [r for r in __import__("app").site.routes if getattr(r, "path", "").startswith("/check/")]
+
+
 def test_no_command_without_the_forms_token_and_none_by_get(site, client):  # noqa: F811
     assert client.post(f"/cars/{TESLA}/command", json={"command": "lock"}).status_code == 400
     assert client.get(f"/cars/{TESLA}/command").status_code in (404, 405)

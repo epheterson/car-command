@@ -97,3 +97,46 @@ def test_teslamate_follows_only_the_chosen_cars_and_takes_a_new_url():
     assert [c["vin"] for c in p.followed(cars)] == ["ALPHA0000000000001"]
     p.use("postgresql://x", [])
     assert len(p.followed(cars)) == 2, "no choice made follows every car"
+
+
+def test_a_rebuild_reads_teslamate_from_before_a_charge_it_would_cut(monkeypatch):
+    now = datetime.now(timezone.utc)
+    charge = (now - timedelta(hours=38), now - timedelta(hours=34))  # 36 hours back is inside it
+
+    class Ours(FakeConn):
+        def execute(self, sql, params=None):
+            self.rows = [charge] if sql.startswith("SELECT session_start_date") else []
+            return self
+
+        def fetchall(self):
+            return self.rows
+
+    class TM(FakeConn):
+        def fetchall(self):
+            return []
+
+    p = TeslaMatePoller("postgresql://x", connect=Ours, connect_teslamate=TM)
+    read = []
+    monkeypatch.setattr(p, "cars", lambda tm: [{"id": 1, "vin": "V1", "name": "Alpha"}])
+    monkeypatch.setattr(p, "newest_position", lambda tm, car_id: None)
+    monkeypatch.setattr(p, "floors", lambda vin: (None, None))
+    monkeypatch.setattr(p, "tables_since", lambda tm, car_id, since: read.append(since) or {})
+    monkeypatch.setattr(p, "rebuild", lambda *a: None)
+    p.tick()
+    assert read and read[0] < charge[0]
+
+
+def test_a_state_that_began_before_the_window_starts_at_the_window():
+    since = datetime(2026, 9, 17, 8, 0, tzinfo=timezone.utc)
+    naive = since.replace(tzinfo=None)
+
+    class TM:
+        def execute(self, sql, params=None):
+            self.rows = [{"start_date": naive - timedelta(days=2), "end_date": None, "state": "online"}] if "FROM states" in sql else []
+            return self
+
+        def fetchall(self):
+            return self.rows
+
+    got = TeslaMatePoller("postgresql://x", connect=None).tables_since(TM(), 1, since)
+    assert got["states"][0]["start_date"] == naive, "or the clear would reach back to drives whose positions were not read"

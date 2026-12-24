@@ -39,3 +39,19 @@ The region comes from the charge's own position, matched against bundled country
 ## Against a petrol car
 
 Stats shows what a petrol car would have spent on the same miles: each charge's energy becomes miles at the car's measured efficiency, then fuel at the economy you set (30 mpg or 7.8 L/100 km when blank), at the average petrol price for that region and month, or a price you set.
+
+## Tesla Fleet API
+
+Reading a Tesla directly ([Tesla app](tesla-app.md)) is billed by Tesla to your developer account, not by Car Command. Tesla's terms as of 2026-10: a US$10 monthly credit per account, then US$1 per 500 data requests, $1 per 1,000 commands, $1 per 50 wakes and $1 per 150,000 streamed signals. Tesla changes these; Settings › Commands › Tesla API counts the calls and takes the rates as settings.
+
+Measured over 1 to 26 November 2026, two Model 3/Y cars streaming:
+
+| | Used | Rate | Cost |
+|---|---|---|---|
+| Streamed signals | 381,056 | $1 per 150,000 | $2.54 |
+| Data requests | 1,437 | $0.002 | $2.87 |
+| Wakes | 2 | $0.02 | $0.04 |
+| Commands | 2 | $0.001 | $0.00 |
+| Total | | | about $5.45 |
+
+That is inside the $10 credit: roughly $2 to $3 a car a month. A drive-heavy month streams more signals. The signal count comes from the receiver and is not in Settings' own call count, so that figure alone is a floor.

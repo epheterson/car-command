@@ -690,7 +690,7 @@ def saving_cell(cells: list[dict]) -> dict:
     return {"saved": sum(got) if got else None, "compared": sum(c.get("compared", 0) for c in cells), "of": sum(c.get("of", 0) for c in cells), "skipped": skipped}
 
 
-def saving_note(cell: dict | None, distname: str = "mile") -> str | None:
+def saving_note(cell: dict | None, distname: str = "mile", fuel: str = "petrol") -> str | None:
     """The tooltip on a Saved cell that is partial or blank, naming what was left out and
     why: no price, no measured efficiency for the year, no petrol price for the region.
     None on a whole one."""
@@ -698,7 +698,7 @@ def saving_note(cell: dict | None, distname: str = "mile") -> str | None:
         return None
     sk = cell.get("skipped") or {}
     why = [
-        f"{n} with no price" if k == "unpriced" else f"{n} with no Wh a {distname} for that year" if k == "efficiency" else f"{n} with no petrol price for where and when" for k, n in sk.items() if n
+        f"{n} with no price" if k == "unpriced" else f"{n} with no Wh a {distname} for that year" if k == "efficiency" else f"{n} with no {fuel} price for where and when" for k, n in sk.items() if n
     ]
     if cell.get("compared", 0) >= cell.get("of", 0):
         return None

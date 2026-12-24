@@ -11,7 +11,7 @@ Commands are **off** until you turn them on in **Settings › Commands**.
 | Goes through | Tesla's signing proxy | the CarConnectivity connector (0.3.0 or later; keyless driving 0.4.0) | the CarConnectivity connector |
 | Start and stop charging, charge limit | yes | yes | if the connector offers it |
 | Charging current | yes (5 to 48 A) | yes (8 to 80 A) | no |
-| Charge port open and close | yes | no (an Air's opens by hand) | no |
+| Charge port open and close | yes | no (it opens by hand) | no |
 | Battery preconditioning | no (Tesla preconditions for a navigated Supercharger) | yes | no |
 | Climate on and off, lock | yes | yes | if the connector offers it |
 | Cabin temperature | yes | no | no |
@@ -112,6 +112,6 @@ Mint a **Control** token on Settings › Access. It reads what a read token read
 
 ## Tesla API use and budget
 
-Settings › Commands › Tesla API counts every call Car Command makes to Tesla's Fleet API, by car and kind (data requests, commands, wakes, streaming setup, and the free sign-in calls), per calendar month (UTC). Tesla's terms as of 2026-10 (https://developer.tesla.com/docs/fleet-api/billing-and-limits): a US$10 monthly credit per account, then pay per use, about $0.002 a data request, $0.001 a command, $0.02 a wake and $0.0001 a streamed signal (rates summarised at https://teslemetry.com/blog/tesla-fleet-api-pay-per-use). Tesla changes these, so the allowance and the rates are settings. Streamed signals are billed as the cars stream through the receiver and are not in the count, so the figure is a floor.
+Settings › Commands › Tesla API counts every call Car Command makes to Tesla's Fleet API, by car and kind (data requests, commands, wakes, streaming setup, and the free sign-in calls), per calendar month (UTC). Tesla's terms as of 2026-10 (https://developer.tesla.com/docs/fleet-api/billing-and-limits): a US$10 monthly credit per account, then pay per use, about $0.002 a data request, $0.001 a command, $0.02 a wake and $1 per 150,000 streamed signals (rates summarised at https://teslemetry.com/blog/tesla-fleet-api-pay-per-use). Tesla changes these, so the allowance and the rates are settings. Streamed signals are billed as the cars stream through the receiver and are not in the count, so the figure is a floor.
 
 The budget acts on the share of the allowance spent: from 50 % background polling (the facts refresher, charging bills, the car identity read, the Powerwall live read) waits twice as long; from 80 % four times as long, background wakes are refused and one alert goes to the "Tesla API allowance" channel; at 100 % background calls stop until the allowance is raised. Commands, whether sent by hand or by the charging hold, always go, with a note past the limit. Sign-in and token refresh are never held back.

@@ -141,13 +141,13 @@ def test_notify_routes_each_kind_to_its_channels(monkeypatch):
     r.routes = {"parked": {"pushover"}, "login": set()}
     r.notify("parked", "parked")
     r.notify("who", "login")
-    r.notify("set off", "driving")
+    r.notify("started driving", "driving")
     assert [c for c, t in sent if t == "parked"] == ["pushover"], "a routed kind goes only where it is sent"
     assert not [t for c, t in sent if t == "who"], "an empty route is off"
-    assert [c for c, t in sent if t == "set off"] == ["discord", "telegram", "email", "pushover"], "an unrouted kind goes everywhere"
+    assert [c for c, t in sent if t == "started driving"] == ["discord", "telegram", "email", "pushover"], "an unrouted kind goes everywhere"
     r.pushover = (None, None)
     assert r.channels() == ["discord", "telegram", "email"], "a channel without its keys is not offered"
-    monkeypatch.setattr(rec, "send_webhook", lambda url, tok, text, kind: sent.append(("webhook", f"{kind}:{text}")))
+    monkeypatch.setattr(rec, "send_webhook", lambda url, tok, text, kind, fields=None: sent.append(("webhook", f"{kind}:{text}")))
     r.hook = ("https://hub.example.test/alert", None)
     assert r.channels()[-1] == "webhook"
     r.routes = {"charge_hold": {"webhook"}}
@@ -328,6 +328,44 @@ def test_a_live_position_keeps_the_raw_gps_height_beside_it():
     q, params = [x for x in sql if "cc_positions" in x[0]][-1]
     assert "elevation_raw) VALUES" in q and params[-1] == 8932.0 and "elevation," not in q, "never the metres column"
     sql.clear()
-    r.last = None
+    r.lasts.clear()
     r.fetch_live = lambda: {**car, "elevation_raw": None}
     assert r.tick() and [x for x in sql if "cc_positions" in x[0]][-1][1][-1] is None, "a Tesla, or connector 0.3.1"
+
+
+def test_a_cars_event_carries_the_car_the_place_and_when_to_the_webhook_and_the_event_hook(monkeypatch):
+    from datetime import datetime, timezone
+
+    import recorder as rec
+
+    hooked, posted = [], []
+    monkeypatch.setattr(rec, "send_webhook", lambda url, tok, text, kind, fields=None: posted.append((kind, fields)))
+    r = rec.Recorder(fetch_live=lambda: {}, connect=None)
+    r.hook = ("https://hub.example.test/alert", None)
+    r.clock = lambda: datetime(2026, 3, 1, 20, 0, tzinfo=timezone.utc)
+    r.car_name = {"VIN-A": "Alpha"}.get
+    r.on_event = lambda vin, kind, text, fields: hooked.append((vin, kind, fields))
+    r.notify("Alpha is driving, leaving Home at 74%.", "driving", "VIN-A", "Home")
+    want = {"at": "2026-03-01T20:00:00+00:00", "car": "Alpha", "place": "Home"}
+    assert posted == [("driving", want)] and hooked == [("VIN-A", "driving", want)]
+    r.routes = {"driving": set()}
+    r.notify("Alpha is driving, leaving Home at 74%.", "driving", "VIN-A", "Home")
+    assert len(posted) == 1 and len(hooked) == 2, "a muted alert is still an event for Home Assistant"
+    r.notify("CarConnectivity is back.", "connector")
+    assert posted[-1] == ("connector", {"at": "2026-03-01T20:00:00+00:00"}) and len(hooked) == 2, "Car Command's own news is no car event"
+
+
+def test_a_failing_event_hook_or_name_lookup_never_stops_the_alert(monkeypatch):
+    import recorder as rec
+
+    posted = []
+    monkeypatch.setattr(rec, "send_webhook", lambda url, tok, text, kind, fields=None: posted.append(fields))
+
+    def boom(*a):
+        raise RuntimeError("down")
+
+    r = rec.Recorder(fetch_live=lambda: {}, connect=None)
+    r.hook = ("https://hub.example.test/alert", None)
+    r.car_name, r.on_event = boom, boom
+    r.notify("Alpha arrived at Work.", "arrived", "VIN-A", "Work")
+    assert posted and posted[0]["car"] is None and posted[0]["place"] == "Work"

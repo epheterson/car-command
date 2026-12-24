@@ -149,3 +149,13 @@ def test_the_deploy_targets_protect_host_only_files_from_delete():
 def test_the_pinned_subnet_can_be_overridden():
     compose = (REPO / "stack" / "docker-compose.yml").read_text()
     assert "${CC_SUBNET:-" in compose, "a hard-pinned subnet collides on somebody else's host"
+
+
+def test_postgres_is_not_pid_1():
+    """A health check cut off at its timeout is orphaned to PID 1; with Postgres there, an orphan
+    exiting non-zero reads as a crashed backend and every connection is reset (30 times in a few days
+    on one host). tini reaps them instead."""
+    compose = (REPO / "stack" / "docker-compose.yml").read_text()
+    db = compose[compose.index("\n  db:") :]
+    db = db[: db.index("\n\n")]
+    assert "\n    init: true" in db

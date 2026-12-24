@@ -182,7 +182,7 @@ def test_routes_from_settings():
     assert old == {"parked": set()}, "the old on/off list still reads: off means no channel"
     new = routes_from({"alert_routes": {"parked": ["discord", "fax"], "login": [], "nope": ["discord"], "tire": "discord"}})
     assert new == {"parked": {"discord"}, "login": set()}, "unknown kinds, channels and shapes are dropped"
-    assert set(CHANNELS) == {"discord", "telegram", "email", "pushover", "webhook"} and "data" in KINDS
+    assert set(CHANNELS) == {"discord", "telegram", "email", "pushover", "ntfy", "webhook"} and "data" in KINDS
 
 
 def test_your_own_tire_limits_fire_once_per_crossing():
@@ -233,8 +233,10 @@ def test_the_webhook_posts_json_with_the_token_as_a_bearer_header(monkeypatch):
     url, headers, body = seen[0]
     assert url == "https://hub.example.test/alert" and headers["Authorization"] == "Bearer s3cret"
     assert body == {"source": "carcommand", "kind": "charge_hold", "summary": "Paused Alpha charging"}
+    assert notify.send_webhook("https://hub.example.test/alert", None, "Alpha arrived at Work.", "arrived", {"car": "Alpha", "place": "Work", "at": "2026-03-01T20:00:00+00:00"})
+    assert seen[-1][2] == {"source": "carcommand", "kind": "arrived", "summary": "Alpha arrived at Work.", "car": "Alpha", "place": "Work", "at": "2026-03-01T20:00:00+00:00"}
     assert notify.send_webhook("https://hub.example.test/alert", None, "x")
-    assert "Authorization" not in dict(seen[1][1])
+    assert "Authorization" not in dict(seen[-1][1])
 
 
 def test_the_command_kinds_have_a_group():
@@ -598,3 +600,54 @@ def test_alert_kinds_show_only_when_the_install_can_raise_them():
     groups = visible_groups(nothing)
     assert [k for _, keys in groups for k in keys if k in nothing] == [] and all(keys for _, keys in groups)
     assert [k for _, keys in visible_groups(set()) for k in keys] == [k for _, keys in GROUPS for k in keys] and set(KINDS) >= nothing
+
+
+def test_events_name_the_place_set_off_from_and_arrived_at_never_an_address():
+    w, _ = _watcher()
+    home = {**FEED, "place_named": "Home"}
+    w.step(home)
+    assert w.events({**home, "status": "Driving"}) == [{"kind": "driving", "text": "Bravo is driving, leaving Home at 41%.", "place": "Home"}]
+    away = {**home, "status": "Driving", "place": None, "place_named": None, "address": "Oak Avenue, Springfield"}
+    w.events(away)
+    parked = w.events({**away, "status": "Idle"})
+    assert [e["kind"] for e in parked] == ["parked"] and parked[0]["place"] is None, "an address is no place"
+    at_work = w.events({**away, "status": "Idle", "place": "Work", "place_named": "Work"})
+    assert [(e["kind"], e["place"]) for e in at_work] == [("arrived", "Work")]
+    assert w.step({**away, "status": "Driving", "place": "Work", "place_named": "Work"})[0][0] == "driving", "step still gives (kind, text)"
+
+
+def test_events_never_carry_a_place_the_site_named_itself():
+    w, _ = _watcher()
+    street = {**FEED, "place": "Elm Street, Springfield", "place_named": None}
+    w.step({**street, "status": "Driving", "place": None})
+    arrived = w.events({**street, "status": "Idle"})
+    assert arrived and all(e["place"] is None for e in arrived), "a site-named place may be a street"
+    left = w.events({**street, "status": "Driving"})
+    assert [(e["kind"], e["place"]) for e in left] == [("driving", None)]
+
+
+def test_car_kinds_are_everything_but_car_commands_own_news():
+    from notify import CAR_KINDS, GROUPS, KINDS
+
+    assert set(CAR_KINDS) | set(dict(GROUPS)["System"]) == set(KINDS)
+    assert "driving" in CAR_KINDS and "arrived" in CAR_KINDS and "login" not in CAR_KINDS
+
+
+def test_ntfy_keeps_the_topic_out_of_the_address(monkeypatch):
+    import json
+
+    import notify
+
+    seen = []
+
+    class Ok:
+        status = 200
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *a: False
+
+    monkeypatch.setattr(notify.urllib.request, "urlopen", lambda req, timeout: seen.append(req) or Ok())
+    assert notify.send_ntfy("https://ntfy.example", "alpha-topic", "tk", "Alpha is parked.", priority=5)
+    req = seen[0]
+    assert req.full_url == "https://ntfy.example" and req.get_header("Authorization") == "Bearer tk"
+    assert json.loads(req.data) == {"topic": "alpha-topic", "title": "Car Command", "message": "Alpha is parked.", "priority": 5}
+    assert not notify.send_ntfy("https://ntfy.example", "", None, "x") and len(seen) == 1

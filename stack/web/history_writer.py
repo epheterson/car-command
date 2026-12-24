@@ -104,6 +104,19 @@ def stored_spans(conn, vin: str, since: datetime) -> list[tuple[datetime, dateti
     return [tuple(_t(r)) for r in trips] + [tuple(_t(r)) for r in charges]
 
 
+def open_window(conn, vin: str, start: datetime, floor: datetime | None = None) -> datetime:
+    """Where a rolling replay may open: `start`, moved back to before any stored drive or charge
+    it would cut. The rolling clear (history.clear_import) takes every session touching the
+    window and the replay writes only what it reads from there on, so one straddling `start`
+    came back shorter and with less energy. Never before `floor` (another import's end): a
+    session that import holds up to the floor stays its own, and the window opens after it."""
+    busy = stored_spans(conn, vin, start - LOOK_BACK)
+    b = boundary(start, busy)
+    if floor is None or b >= floor:
+        return b
+    return max([floor] + [e + CUT for s, e in busy if s < floor <= e])
+
+
 def handoff(conn, vin: str, new: str, incoming: list[tuple[datetime, datetime]], first_raw: datetime | None, end: datetime | None = None, covers=None) -> tuple[datetime | None, str | None]:
     """Hand this car's history to `new` (see the module's note). (B, None) when done, (None,
     None) when nothing was stored yet, (None, why not) when the incoming source cannot write

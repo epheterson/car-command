@@ -5,6 +5,7 @@ reads the database or the network."""
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 
 from teslafi_import import USABLE_KWH
 
@@ -15,6 +16,10 @@ WRITERS = {"feed": "TeslaFi (API)", "teslamate": "TeslaMate", "tesla": "Tesla (d
 # What each kind of account feeds a car, named as on the car's card.
 FEEDS = {"teslafi": "TeslaFi (API)", "teslamate": "TeslaMate", "tesla": "Tesla (direct)", "lucid": "Lucid (CarConnectivity)"}
 WHAT = {"teslafi": "TeslaFi token", "teslamate": "TeslaMate database", "tesla": "Tesla account", "lucid": "Lucid account"}
+
+
+# A sign-in this new with no reading yet is waiting, not failing: the connector restarts, then polls each minute.
+FIRST_READING = timedelta(minutes=10)
 
 
 def is_lucid(make: str | None) -> bool:
@@ -75,6 +80,8 @@ def row_status(kind: str, *, pending=False, last_error=None, readable=True, stat
             return {"state": "wait", "text": "Signing in…", "at": None}
         if last_error:
             return {"state": "bad", "text": last_error, "at": None}
+        if readable and last_ok_at and (not status or status[0] is None) and datetime.now(timezone.utc) - last_ok_at < FIRST_READING:
+            return {"state": "wait", "text": "Signed in, waiting for the first reading", "at": None}
         if readable and status:
             return {"state": "bad", "text": status[1], "at": None} if status[1] else {"state": "ok", "text": "Working", "at": status[0]}
         if readable and last_ok_at:
@@ -108,6 +115,26 @@ def cc_status(config: dict, last_error=None, readable=True, status=None, has_car
     if has_cars and status:
         return {"state": "bad", "text": status[1], "at": None} if status[1] else {"state": "ok", "text": "Working", "at": status[0]}
     return {"state": "wait", "text": "Running; no car from it has reported yet", "at": last_ok_at}
+
+
+def first_run(rows: list[dict], env_rows: list[dict]) -> list[dict]:
+    """The sources added while no car has reported yet, each with what is happening to it."""
+    out = []
+    for r in rows:
+        config, kind, readable = r.get("config") or {}, r["kind"], r.get("plain") is not None
+        if not r.get("enabled") or config.get("state") == "remove":
+            continue
+        if kind == "carconnectivity":
+            what = f"{config.get('brand') or r.get('label') or 'Another brand'} (CarConnectivity)"
+            st = cc_status(config, r.get("last_error"), readable)
+        else:
+            what = WHAT.get(kind, kind.title())
+            st = row_status(kind, pending=bool(config.get("pending")), last_error=r.get("last_error"), readable=readable)
+            if st["state"] not in ("bad", "wait"):
+                st = {"state": "wait", "text": f"{'Signed in' if kind in ('lucid', 'tesla') else 'Added'}, waiting for the first reading", "at": None}
+        out.append({"kind": kind, "what": what, **st})
+    out += [{"kind": s["kind"], "what": WHAT.get(s["kind"], s["kind"]), "state": "wait", "text": "Set in .env, waiting for the first reading", "at": None} for s in env_rows]
+    return out
 
 
 def account_vins(kind: str, vin: str | None, config: dict | None, lucid_vins: list[str], tesla_vins: list[str], live_makes: dict | None = None) -> list[str]:

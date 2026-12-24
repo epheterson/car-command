@@ -32,3 +32,11 @@ def test_an_old_alias_in_force_stays_selectable_and_junk_is_never_offered():
     assert zonelist.with_current("America/Denver", SUMMER) == zonelist.grouped(SUMMER)
     assert zonelist.with_current("Mars/Olympus", SUMMER) == zonelist.grouped(SUMMER)
     assert zonelist.with_current("", SUMMER) == zonelist.grouped(SUMMER)
+
+
+def test_an_old_name_the_system_lacks_becomes_the_one_it_goes_by_now(monkeypatch):
+    monkeypatch.setattr(zonelist, "TZPATH", ())  # as on Debian, whose zone files leave the old names out
+    assert zonelist.zone("US/Pacific").key == "America/Los_Angeles"
+    assert zonelist.zone("Asia/Calcutta").key == "Asia/Kolkata"
+    assert zonelist.zone("Europe/Paris").key == "Europe/Paris"
+    assert zonelist.zone(None).key == zonelist.zone("").key == "America/Los_Angeles"

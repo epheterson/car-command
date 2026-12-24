@@ -241,3 +241,33 @@ def test_a_change_of_units_republishes_values_and_configs():
     fake.sent.clear()
     metric[0] = True
     assert pub.step() == 4  # state plus the three configs whose unit changed
+
+
+def test_each_car_has_an_event_entity_for_home_assistant():
+    cid = mp.car_id(VIN)
+    conf = json.loads(mp.messages("carcommand", "homeassistant", {VIN: ALPHA}, False)[f"homeassistant/event/carcommand_{cid}/events/config"])
+    assert conf["state_topic"] == f"carcommand/{cid}/event" and conf["unique_id"] == f"carcommand_{cid}_events"
+    assert "driving" in conf["event_types"] and "arrived" in conf["event_types"] and "login" not in conf["event_types"]
+
+
+def test_an_event_goes_once_not_retained_and_its_text_only_with_location():
+    cid = mp.car_id(VIN)
+    fields = {"car": "Alpha", "place": "Home", "at": "2026-03-01T20:00:00+00:00"}
+    pub, fake, _ = make({VIN: ALPHA})
+    fake.sent.clear()
+    assert pub.event(VIN, "driving", "Alpha is driving, leaving Elm Street at 61%.", fields)
+    topic, payload, retain = fake.sent[-1]
+    assert topic == f"carcommand/{cid}/event" and retain is False
+    assert json.loads(payload) == {"event_type": "driving", "place": "Home", "at": "2026-03-01T20:00:00+00:00"}, "no text: it may hold a street address"
+    assert not pub.event(VIN, "login", "x", fields), "Car Command's own news is no car event"
+    located, lfake, _ = make({VIN: ALPHA}, location=True)
+    located.event(VIN, "driving", "Alpha is driving, leaving Elm Street at 61%.", fields)
+    assert json.loads(lfake.sent[-1][1])["summary"] == "Alpha is driving, leaving Elm Street at 61%."
+
+
+def test_an_event_with_no_broker_or_a_failing_one_is_dropped_quietly():
+    off = mp.Publisher(url="", states=lambda: {})
+    assert off.event(VIN, "driving", "x", {}) is False
+    pub, fake, _ = make({VIN: ALPHA})
+    fake.fail = True
+    assert pub.event(VIN, "driving", "x", {}) is False and pub.status()["state"] == "bad"

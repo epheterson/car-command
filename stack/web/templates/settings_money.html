@@ -28,6 +28,7 @@
 {%- endmacro %}
 
 {% block section %}
+{% set gas = 'gas' if u.dist == 'mi' and cur == '$' else 'petrol' %}
 {% set g = plan_grid %}
 {% set cur = st.currency %}
 <form id="money" method="post" action="{{ root }}/settings/money{{ q }}" class="groups settings" data-savebar><input type="hidden" name="csrf_token" value="{{ csrf }}">
@@ -102,12 +103,12 @@
 </section>
 {% endif %}
 
-<section class="group">
-  <h2 class="sec">Fast charging away from home {% call info("Which price a fast charge gets") %}Used when there's no Supercharger bill from Tesla and no price set on the place.{% endcall %}</h2>
+<section class="group" id="fast">
+  <h2 class="sec">Fast charging away from home {% call info("Which price a fast charge gets") %}Used when {% if not no_tesla %}there's no Supercharger bill from Tesla and {% endif %}no price is set on the place.{% endcall %}</h2>
   <div class="group-b">
-    {% for key, name in (('sc', 'Superchargers'), ('dc', 'Other networks')) %}
+    {% for key, name in ([('dc', 'Any network')] if no_tesla else [('sc', 'Superchargers'), ('dc', 'Other networks')]) %}
     <div class="set-row"><label class="set-l" for="{{ key }}_price">{{ name }}</label><div class="set-c">
-      {{ s.num(key ~ '_price', st[key ~ '_price'] or '', unit='/kWh', pre=cur, w=4, min='0.01', max=5, placeholder=('0.48' if key == 'sc' else '0.56'), id=key ~ '_price') }}
+      {{ s.num(key ~ '_price', st[key ~ '_price'] or '', unit='/kWh', pre=cur, w=7, min='0.01', max=5, placeholder='add price', id=key ~ '_price') }}
       {{ s.num(key ~ '_per_min', st[key ~ '_per_min'] or '', unit='/min', pre='+ ' ~ cur, w=4, min='0.01', max=5, placeholder='none', label=name ~ ', per minute') }}
     </div></div>
     <div class="set-row sub"><span class="set-l">{{ name }}, fees {% call info("Fees beyond the price") %}A fee per charge, and a price per minute the car stays plugged in after its charge finished, after the free minutes. Used when there's no bill from the network.{% endcall %}</span><div class="set-c">
@@ -120,14 +121,14 @@
 </section>
 
 <section class="group">
-  <h2 class="sec">Against a petrol car {% call info("How the petrol figure is worked out") %}Stats prices each charge's miles as petrol at this economy ({{ '7.8 L/100 km' if st.units == 'metric' else '30 mpg' }} when blank), at the regional monthly average unless you set a price.{% endcall %}</h2>
+  <h2 class="sec">Against a {{ gas }} car {% call info('How the ' ~ gas ~ ' figure is worked out') %}Stats prices each charge's miles as {{ gas }} at this economy ({{ '7.8 L/100 km' if st.units == 'metric' else '30 mpg' }} when blank), at the regional monthly average unless you set a price.{% endcall %}</h2>
   <div class="group-b">
     {% if st.units == 'metric' %}
     <div class="set-row"><label class="set-l" for="gas_l100">Economy</label><div class="set-c">{{ s.num('gas_l100', conv.gas_l100, unit='L/100 km', step='0.1', min='1.5', max=50, placeholder='7.8', w=4, id='gas_l100') }}</div></div>
-    <div class="set-row"><label class="set-l" for="gas_ppl">Fuel price</label><div class="set-c">{{ s.num('gas_ppl', conv.gas_ppl, unit='/L', pre=cur, min='0.05', max=20, placeholder='average', w=6, id='gas_ppl') }}</div></div>
+    <div class="set-row"><span class="set-l"><label for="gas_ppl">Fuel price</label><span class="set-s">Blank: the local monthly average</span></span><div class="set-c">{{ s.num('gas_ppl', conv.gas_ppl, unit='/L', pre=cur, min='0.05', max=20, placeholder='auto', w=6, id='gas_ppl') }}</div></div>
     {% else %}
     <div class="set-row"><label class="set-l" for="gas_mpg">Economy</label><div class="set-c">{{ s.num('gas_mpg', ('%g'|format(st.gas_mpg)) if st.gas_mpg else '', unit='mpg', step='0.1', min=5, max=150, placeholder='30', w=4, id='gas_mpg') }}</div></div>
-    <div class="set-row"><label class="set-l" for="gas_price">Fuel price</label><div class="set-c">{{ s.num('gas_price', st.gas_price or '', unit='/gal', pre=cur, min='0.1', max=50, placeholder='average', w=6, id='gas_price') }}</div></div>
+    <div class="set-row"><span class="set-l"><label for="gas_price">Fuel price</label><span class="set-s">Blank: the local monthly average</span></span><div class="set-c">{{ s.num('gas_price', st.gas_price or '', unit='/gal', pre=cur, min='0.1', max=50, placeholder='auto', w=6, id='gas_price') }}</div></div>
     {% endif %}
   </div>
 </section>
@@ -138,7 +139,7 @@
 {% if rates %}<section class="group">
   <h2 class="sec">Average prices {% call info("When averages are used") %}A home charge no plan covers is priced at the household average for its region and month, marked ≈. Fast charges are not.{% endcall %}</h2>
   <div class="group-b">
-    {% for h in rates.homes %}<div class="set-row"><span class="set-l">{{ h.name }}{% if h.estimated or h.petrol %}<span class="set-s">{% if h.estimated %}{{ h.estimated|num }} priced this way{% endif %}{% if h.estimated and h.petrol %} · {% endif %}{% if h.petrol %}petrol {{ cur }}{{ h.petrol.value|num(2) }}/{{ 'gal' if h.petrol.unit == 'gal' else 'L' }}{% endif %}</span>{% endif %}</span><span class="set-v">{% if h.price %}{{ cur }}{{ h.price.value|num(3) }}/kWh · {{ h.price.month|month_label }}{% else %}{{ h.why }}{% endif %}</span></div>{% endfor %}
+    {% for h in rates.homes %}<div class="set-row"><span class="set-l">{{ h.name }}{% if h.estimated or h.petrol %}<span class="set-s">{% if h.estimated %}{{ h.estimated|num }} priced this way{% endif %}{% if h.estimated and h.petrol %} · {% endif %}{% if h.petrol %}{{ gas }} {{ cur }}{{ h.petrol.value|num(2) }}/{{ 'gal' if h.petrol.unit == 'gal' else 'L' }}{% endif %}</span>{% endif %}</span><span class="set-v">{% if h.price %}{{ cur }}{{ h.price.value|num(3) }}/kWh · {{ h.price.month|month_label }}{% else %}{{ h.why }}{% endif %}</span></div>{% endfor %}
     <details class="set-x"><summary class="set-row"><span class="set-l">Sources</span><span class="set-v">{% if rates.origin == 'downloaded' %}Downloaded {{ rates.fetched_at|local }}{% else %}Came with this version{% endif %}</span></summary>
       <div class="set-p">
         {% for src in rates.sources %}<div class="set-row"><span class="set-l">{{ src.source }}</span><span class="set-v">{{ src.label }}</span></div>{% else %}<div class="empty">No figures: the bundled file is missing</div>{% endfor %}

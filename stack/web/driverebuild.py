@@ -37,7 +37,8 @@ import math
 import os
 import sys
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+
+import zonelist
 
 import driveedits
 import history
@@ -45,7 +46,7 @@ import nosignal
 from manual import DDL as MANUAL_DDL
 
 LOG = logging.getLogger("driverebuild")
-TZ = ZoneInfo(os.environ.get("TZ", "America/Los_Angeles"))
+TZ = zonelist.zone(os.environ.get("TZ"))
 
 ACTIVE = ("DRIVING", "IGNITION_ON")
 BREAK_IGNITION = timedelta(minutes=5)
@@ -54,6 +55,7 @@ STILL = timedelta(minutes=5)
 STILL_MI = 0.05  # an odometer step smaller than this is the car standing
 MIN_MI = 0.05  # a piece that moved less than this is not a drive
 HOLE = timedelta(minutes=10)  # state rows further apart than this are not one run
+SLACK = timedelta(minutes=3)  # the recorder and the plugin poll the same tree a minute apart at most
 LEAVE = timedelta(minutes=2)  # a drive ends where the state changed, if that was this soon after the last DRIVING row
 EDGE = timedelta(seconds=60)  # readings this close outside a drive's states still belong to it
 SETTLE = timedelta(minutes=10)  # a drive that ended this recently may still be getting its last readings
@@ -69,8 +71,57 @@ EDGE = timedelta(minutes=3)  # readings this close outside a car-on run still sa
 CAR_ON_MIN = timedelta(minutes=5)  # the car on and standing for this long, with no drive, is car-on time
 
 
+# The recorder's status for the car, as the plugin stores it: every reading inside a state row
+# agreed, Oct 2026 (Charging is PARKED to the plugin; the charge is its own record).
+RECORDED = {"Driving": "DRIVING", "Ready": "IGNITION_ON", "Idle": "PARKED", "Charging": "PARKED", "Sleeping": "OFFLINE"}
+
+
 def _span(a: datetime, b: datetime) -> float:
     return (b - a).total_seconds()
+
+
+def fill_holes(states: list[dict], readings: list[dict]) -> list[dict]:
+    """The states with the plugin's silences filled from the recorder's readings.
+
+    The plugin writes a row on each state change and moves its end on every poll. In Nov 2026
+    its thread died at a database restart and stayed dead for two days while the recorder kept
+    going; when it came back the car was still OFFLINE, so it stretched that row over both days
+    and the drives in them. So a reading is in a silence when no row is within HOLE of it, or
+    when it says the car was on and no on row is within SLACK of it. Each run of such readings
+    with the same status becomes a row, lasting to the next reading; the reading that ends a run
+    of on readings is kept too, so the drive ends where the car stopped.
+    """
+    states = sorted(states, key=lambda s: s["first"])
+    on = [s for s in states if s["state"] in ACTIVE]
+    starts = {id(states): [s["first"] for s in states], id(on): [s["first"] for s in on]}
+
+    def near(rows: list[dict], t: datetime, pad: timedelta) -> bool:
+        k = bisect.bisect_right(starts[id(rows)], t + pad)  # the rows starting no later than t + pad
+        return any(t <= (s["last"] or s["first"]) + pad for s in rows[max(0, k - 2) : k])
+
+    def silent(r: dict) -> bool:
+        state = RECORDED.get(r["state"])
+        return state is not None and (not near(states, r["at"], HOLE) or (state in ACTIVE and not near(on, r["at"], SLACK)))
+
+    added: list[dict] = []
+    hole: list[dict] = []
+    for r in sorted(readings, key=lambda r: r["at"]) + [None]:
+        if r is not None and silent(r):
+            hole.append(r)
+            continue
+        if hole and RECORDED[hole[-1]["state"]] in ACTIVE and r is not None and RECORDED.get(r["state"]) not in (None, *ACTIVE):
+            hole.append(r)
+        for k, h in enumerate(hole):
+            state = RECORDED[h["state"]]
+            end = hole[k + 1]["at"] if k + 1 < len(hole) else h["at"]
+            if added and added[-1]["state"] == state and added[-1]["last"] == h["at"]:
+                added[-1]["last"] = end
+            else:
+                added.append({"first": h["at"], "last": end, "state": state})
+        hole = []
+    if added:
+        LOG.info("%d state row(s) filled from readings, %s to %s", len(added), added[0]["first"], added[-1]["last"])
+    return sorted(states + added, key=lambda s: s["first"])
 
 
 def runs(states: list[dict]) -> list[tuple[list[dict], datetime | None]]:
@@ -175,6 +226,7 @@ def plan_drives(states: list[dict], fixes: list[dict], charges: list[tuple[datet
         if len(fx) < 2:
             continue
         ranges, gaps = pieces(fx)
+        before = len(out)
         for n, (s, e) in enumerate(ranges):
             if s == e:
                 continue
@@ -196,9 +248,11 @@ def plan_drives(states: list[dict], fixes: list[dict], charges: list[tuple[datet
                     "end_lon": b["lon"],
                     "miles": miles,
                     "unlogged": gaps.get(s),
-                    "silent": silent and n == len(ranges) - 1,  # the last piece of a drive the signal was lost in: the plugin's trip is still open
+                    "silent": False,
                 }
             )
+        if silent and len(out) > before:
+            out[-1]["silent"] = True  # the last piece kept of a drive the signal was lost in (a stationary tail may have been dropped): the plugin's trip is still open
     return out
 
 
@@ -370,6 +424,8 @@ def _rows(conn, sql: str, args) -> list[dict]:
 def load(conn, vin: str, lo: datetime, hi: datetime) -> tuple[list[dict], list[dict], list[tuple], list[dict]]:
     """States, readings, charges and trips for one car between lo and hi."""
     states = _rows(conn, "SELECT first_date AS first, last_date AS last, state::text AS state FROM states WHERE vin = %s AND last_date >= %s AND first_date <= %s ORDER BY first_date", (vin, lo, hi))
+    readings = _rows(conn, "SELECT at, state FROM cc_positions WHERE vin = %s AND at >= %s AND at <= %s AND import_id IS NULL AND state IS NOT NULL ORDER BY at", (vin, lo, hi))
+    states = fill_holes(states, readings)
     fixes = _rows(
         conn,
         "SELECT at, latitude AS lat, longitude AS lon, odometer AS odo, speed FROM cc_positions WHERE vin = %s AND at >= %s AND at <= %s AND latitude IS NOT NULL ORDER BY at",

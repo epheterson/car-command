@@ -59,8 +59,10 @@ def _pinned(name: str) -> str:
     return "?"
 
 
-# The demo's three-period plan (demo.py), for tests that price charges.
-from demo import RATES as SPRINGFIELD_RATES, SCHEDULE as SPRINGFIELD_SCHEDULE  # noqa: E402
+# The demo's three periods (demo.py) at prices of the tests' own, for tests that price charges.
+from demo import SCHEDULE as SPRINGFIELD_SCHEDULE  # noqa: E402
+
+SPRINGFIELD_RATES = [{"from": "2000-01-01", "off_peak": 0.40, "part_peak": 0.60, "peak": 0.63}]
 
 
 @pytest.fixture
@@ -83,3 +85,14 @@ def _no_alert_log_database(monkeypatch):
     app = sys.modules.get("app")
     if app is not None and hasattr(app, "recorder"):
         monkeypatch.setattr(app.recorder, "log_connect", None)
+
+
+@pytest.fixture(autouse=True)
+def _nothing_kept_between_tests():
+    """The connector's answer and the places are kept a moment: one test's must not be the next one's."""
+    import sys
+
+    app = sys.modules.get("app")
+    if app is not None and hasattr(app, "_cache"):
+        app._cache.pop("garage_fresh", None)
+        app._cache.pop("place_rows", None)

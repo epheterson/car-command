@@ -57,19 +57,14 @@
     {% else %}<span class="ft-b ft-tires">{{ tread_last.front_left|tread }} · {{ tread_last.front_right|tread }}<br>{{ tread_last.rear_left|tread }} · {{ tread_last.rear_right|tread }}</span>
     <span class="ft-s">tread, {{ tread_last.measured_on|dfmt('%b %-d') }}</span>{% endif %}
   {% endcall %}{% endif %}
-  {% if car.odometer_mi %}
-  {% call tile('drive', 'Odometer', '', root ~ '/stats' ~ vq ~ 'period=all#odometer') %}
-    <span class="ft-b">{{ car.odometer_mi|dist }} {{ u.dist }}</span>
-    <span class="ft-s">{% if car.get('meters') and car.meters.get('fsd') is not none and car.meters.share %}FSD {{ (car.meters.share * 100)|num }}% since reset{% endif %}</span>
-  {% endcall %}{% endif %}
-  {% if car.software %}
-  {% call tile('update', 'Software', 'warn' if car.live and car.update_available is true else '', root ~ '/software' ~ q) %}
-    <span class="ft-b ft-ver">{{ car.software }}</span>
-    <span class="ft-s">{% if car.live and car.update_available is true %}{% if car.get('update_version') %}<span{% if car.get('update_install_min') %} title="About {{ car.update_install_min }} min to install"{% endif %}>{{ car.update_version }} waiting</span>{% else %}update waiting{% endif %}{% endif %}</span>
-  {% endcall %}{% endif %}
   {% if car.live and car.pack_capacity_kwh %}
   {% call tile('charge', 'Pack', '', root ~ '/battery' ~ q) %}
     <span class="ft-b">{{ car.pack_energy_kwh|num(1) }} kWh</span>
     <span class="ft-s">of {{ car.pack_capacity_kwh|num(1) }}{% if car.get('battery_f') is not none %} · {{ car.battery_f|temp }}°{% endif %}</span>
   {% endcall %}{% endif %}
 </div>
+{# The two that change least are one quiet line, not tiles #}
+{% if car.odometer_mi or car.software %}<p class="ft-line">
+  {% if car.odometer_mi %}<a href="{{ root }}/stats{{ vq }}period=all#odometer" title="Odometer">{{ car.odometer_mi|dist }} {{ u.dist }}</a>{% if car.get('meters') and car.meters.get('fsd') is not none and car.meters.share %}<span>FSD {{ (car.meters.share * 100)|num }}% since reset</span>{% endif %}{% endif %}
+  {% if car.software %}<a href="{{ root }}/software{{ q }}" title="Software">Software {{ car.software }}</a>{% if car.live and car.update_available is true %}<span class="warn">{% if car.get('update_version') %}<span{% if car.get('update_install_min') %} title="About {{ car.update_install_min }} min to install"{% endif %}>{{ car.update_version }} waiting</span>{% else %}update waiting{% endif %}</span>{% endif %}{% endif %}
+</p>{% endif %}

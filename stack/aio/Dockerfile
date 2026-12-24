@@ -11,7 +11,7 @@
 # Tesla's live stream, which runs only when given a Tailscale auth key (docs/tesla-stream.md):
 # the binaries of the two images compose runs for it, the same tags and digests (a test holds
 # the two files to that), without their debug symbols, which the programs never read.
-FROM tailscale/tailscale:v1.104.1@sha256:87c55d6be56ad85b3d8bceca5f87f73de288c609131460dd1be1874c250cc41d AS tailscale
+FROM tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c AS tailscale
 FROM tesla/fleet-telemetry:v0.9.5@sha256:7cb5f429210128b8edc5aac1e403589315893106f4c5a3ff85cb32213e2f8e37 AS telemetry
 FROM python:3.12-slim@sha256:05cda9777409a9c3ffddd94a4c476b79f0769a0b4857f0c7ed9226b6800b0d6f AS stream
 RUN apt-get update && apt-get install -y --no-install-recommends binutils && rm -rf /var/lib/apt/lists/*
@@ -57,6 +57,12 @@ RUN apt-get update \
 WORKDIR /app
 COPY cc/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
+# Fixes carried until upstream releases them, applied to the versions pinned in requirements.txt.
+# A patch that no longer applies fails the build, so bumping a pinned plugin means looking again.
+# plugin-database-0.4.5-loop-survives-restart: its background thread died on a database restart.
+COPY cc/patches/ /tmp/patches/
+RUN cd "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
+ && for p in /tmp/patches/*.patch; do git apply -p2 "$p" || exit 1; done && rm -rf /tmp/patches
 # The same build argument as the connector image, and the same local wheels; see CC_CONNECTORS
 # in stack/.env.example.
 ARG CC_CONNECTORS="carconnectivity-connector-lucid==0.4.0"

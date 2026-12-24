@@ -249,6 +249,12 @@ def test_settings_configure_the_rates_and_the_credit(meter):
 
 def test_settings_commands_shows_the_usage(meter, bare, client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(bare, "current_settings", lambda: {**bare.settings_mod.DEFAULTS})
+    for path in ("/settings/commands", "/settings/money"):
+        text = client.get(path).text
+        assert 'name="fleet_shown"' not in text and "Supercharger" not in text and 'name="sc_price"' not in text, f"{path}: nothing of Tesla's without a Tesla"
+    assert 'name="dc_price"' in client.get("/settings/money").text
+    monkeypatch.setattr(bare, "no_tesla", lambda: False)
+    assert 'name="sc_price"' in client.get("/settings/money").text
     meter.count("data", "vehicle_data", VIN, 200)
     meter.count("commands", "honk_horn", VIN, 200)
     r = client.get("/settings/commands")
@@ -465,8 +471,15 @@ def test_the_rate_fields_take_any_value_and_the_switch_shows_the_stored_setting(
 
     monkeypatch.setattr(bare, "current_settings", lambda: {**bare.settings_mod.DEFAULTS, "fleet_credit": 0, "fleet_budget_on": True})
     meter.configure({"fleet_credit": 0, "fleet_budget_on": True})
+    monkeypatch.setattr(bare, "no_tesla", lambda: False)
     r = client.get("/settings/commands")
     rates = re.findall(r'<input type="number"[^>]*name="fleet_rate_[a-z]+"[^>]*>', r.text)
     assert len(rates) == 4 and all('step="any"' in t for t in rates)
     assert "0.00666667" in r.text
     assert re.search(r'name="fleet_budget_on"[^>]*checked', r.text) or re.search(r'checked[^>]*name="fleet_budget_on"', r.text)
+
+
+def test_the_strip_names_its_dashed_line(meter):
+    assert "- - - $10 credit" in [t["text"] for t in meter.view({})["strip"]["ticks"]]
+    meter.credit = 0
+    assert all("credit" not in t["text"] for t in meter.view({})["strip"]["ticks"])

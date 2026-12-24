@@ -298,3 +298,10 @@ def test_stats_and_battery_read_in_metric():
         assert "145<small>km</small>" in html and "at your last 80 km" in html and "mi<" not in html
     finally:
         units.use_units(False)
+
+
+def test_the_comparison_car_burns_gas_in_miles_and_dollars_else_petrol():
+    from units import fuel_word
+
+    assert fuel_word("mi", "$") == "gas"
+    assert fuel_word("mi", "£") == fuel_word("km", "$") == fuel_word("km", "€") == "petrol"

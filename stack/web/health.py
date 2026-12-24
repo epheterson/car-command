@@ -25,10 +25,12 @@ LOG = logging.getLogger("carcommand.health")
 
 STALE_AFTER = timedelta(days=1)  # readings a day newer than anything logged from them
 QUIET_AFTER = timedelta(hours=24)  # a source that has said nothing for this long
+UNLOGGED_AFTER = timedelta(minutes=30)  # the plugin moves its state row on every poll; the recorder this far ahead of it is the plugin not writing
 REBUILD_AFTER = timedelta(hours=3)  # the feed rebuilds hourly; three misses is a problem
 MILES_SLACK = 5.0  # a short trip below the drive threshold is not a finding
 MILES_SHARE = 0.2  # ...nor is a fifth of the week; more than that is missing drives
 WEEK = timedelta(days=7)
+D1 = timedelta(days=1)
 INTERVAL_S = 3600
 
 # Each source by its plain name (carspage.WRITERS). A car's own `source_name` wins: a car on
@@ -51,7 +53,9 @@ def check(car: dict, now: datetime) -> list[dict]:
     """Findings for one car, from the plain facts `gather` collects.
 
     car: vin, name, source (live | feed | teslamate | tesla | history), raw_newest (the newest
-    reading from the source), derived_newest (the newest drive, charge or state written
+    reading from the source; for the connector, its database plugin's newest state),
+    recorded_newest (the connector only: the recorder's newest reading of its live tree),
+    state_current (the connector only: its plugin moves this car's state rows on each poll), derived_newest (the newest drive, charge or state written
     from it), active_since_derived (a reading after derived_newest showed the car driving
     or charging), odo_7d and trips_7d (miles the odometer moved this week, and miles the
     drives add up to), rebuild (the feed's marker text, if any).
@@ -62,6 +66,15 @@ def check(car: dict, now: datetime) -> list[dict]:
     raw, derived = car.get("raw_newest"), car.get("derived_newest")
     if source == "history":
         return out  # nothing is expected to arrive; the Data section says so, no alert
+    recorded = car.get("recorded_newest")
+    # Only where the plugin keeps this car's state current: one that writes a row on a change and never moves it
+    # would look half an hour behind the recorder on every long drive.
+    if source == "live" and car.get("state_current") and recorded is not None and (raw is None or recorded - raw > UNLOGGED_AFTER):
+        # the connector answers (the recorder reads its tree) but its database plugin writes nothing: no drives, charges or states
+        said = car.get("source_name") or SOURCES.get(source, source)
+        since = "" if raw is None else f" since {raw.astimezone().strftime('%b %-d, %-I:%M %p')} ({_age(now, raw)} ago)"
+        out.append({"kind": "unlogged", "level": "bad", "text": f"{name}'s readings arrive but {said} has logged nothing from them{since}.", "raw_newest": raw, "recorded_newest": recorded})
+        return out  # the rest would only restate it
     if raw is None or now - raw > QUIET_AFTER:
         said = car.get("source_name") or SOURCES.get(source, source)
         text = f"Nothing has ever arrived from {said} for {name}." if raw is None else f"Nothing from {said} for {name} in {_age(now, raw)}."
@@ -136,6 +149,10 @@ def gather(conn, vin: str, name: str, source: str, now: datetime) -> dict:
         car["odo_7d"] = _one(conn, "SELECT MAX(odometer) - MIN(odometer) FROM cc_positions WHERE vin = %s AND at BETWEEN %s AND %s", (vin, since, until))
     elif source in ("live", "teslamate"):
         car["raw_newest"] = _one(conn, "SELECT MAX(last_date) FROM states WHERE vin = %s", (vin,))
+        if source == "live":
+            car["recorded_newest"] = _one(conn, "SELECT MAX(at) FROM cc_positions WHERE vin = %s AND import_id IS NULL", (vin,))
+            # the plugin moves a state row's end on each poll for this car: some row this month ran over an hour
+            car["state_current"] = bool(_one(conn, "SELECT 1 FROM states WHERE vin = %s AND first_date > %s AND last_date - first_date > interval '1 hour' LIMIT 1", (vin, now - 30 * D1)))
         car["odo_7d"] = _one(conn, "SELECT MAX(odometer) - MIN(odometer) FROM cc_positions WHERE vin = %s AND at BETWEEN %s AND %s", (vin, since, until))
     car["derived_newest"] = _one(
         conn,

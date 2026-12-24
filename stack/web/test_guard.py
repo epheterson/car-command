@@ -30,6 +30,7 @@ def client(app_module, monkeypatch):
 
     import auth
 
+    monkeypatch.setattr(app_module, "database_answers", lambda: True)  # /health asks it; there is none here
     app_module.AUTH.update(enabled=True, secret=auth.new_secret(), password=auth.hash_password("a good long password", n=2**10))
     monkeypatch.setitem(app_module.AUTH, "epoch", 0)
     monkeypatch.setitem(app_module.AUTH, "revoked", {})

@@ -325,7 +325,11 @@ class Meter:
             label = datetime.strptime(m + "-01", "%Y-%m-%d").strftime("%b %Y")
             bins.append({"value": spend, "label": f"{label}: ${spend:.2f}, {n:,} calls", "href": None, "current": m == month, "future": False})
         first = datetime.strptime(history[0][0] + "-01", "%Y-%m-%d")
-        strip = strips.strip(bins, [(0, first.strftime("%b")), (11, datetime.strptime(month + "-01", "%Y-%m-%d").strftime("%b"))], ref=self.credit if self.credit > 0 else None)
+        strip = strips.strip(
+            bins,
+            [(0, first.strftime("%b")), *([(5, f"- - - ${self.credit:g} credit")] if self.credit > 0 else []), (11, datetime.strptime(month + "-01", "%Y-%m-%d").strftime("%b"))],
+            ref=self.credit if self.credit > 0 else None,
+        )
         start = datetime.strptime(month + "-01", "%Y-%m-%d").replace(tzinfo=timezone.utc)
         end = datetime.strptime(month_back(month, -1) + "-01", "%Y-%m-%d").replace(tzinfo=timezone.utc)
         elapsed = (now - start.timestamp()) / (end - start).total_seconds()

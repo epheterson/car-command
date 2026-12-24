@@ -855,14 +855,11 @@ def test_wide_tables_scroll_in_their_own_box_on_a_phone():
     _wide_tables_wrapped("charging.html", ['<table class="bins"><thead><tr><th>Level</th>'])
 
 
-def test_the_month_comparison_has_phone_headings():
-    """table.cmp fits a phone because every heading is short to begin with: "Oct 1–5",
-    "Sep 1–5", "12-mo avg, 1–5", never "October so far" or "12-month average"."""
+def test_the_month_comparison_has_short_names():
+    """A tile's "vs Sep 1–5" fits a phone because every name is short to begin with, never
+    "October so far" or "12-month average"."""
     from statspage import heads
 
-    src = (Path(__file__).parent / "templates" / "stats.html").read_text()
-    head = src[src.index('<table class="cmp">') : src.index("</thead>", src.index('<table class="cmp">'))]
-    assert "{{ h.this }}" in head and "{{ h.last }}" in head and "{{ h.avg }}" in head
     for fraction, day in ((1.0, None), (0.5, 15), (0.99, 31)):
         assert all(len(v) <= 15 for k, v in heads((2026, 10), fraction, day).items() if k != "partial"), (fraction, day)
 

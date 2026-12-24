@@ -328,7 +328,7 @@ def cf_connect(connect_world, monkeypatch, password=False):  # noqa: F811
     app, client = connect_world
     monkeypatch.setattr(app, "PROXY", proxyauth.Verifier(fetch=Certs(), clock=Clock()))
     monkeypatch.setattr(app, "PROXIES", [])
-    monkeypatch.setattr(app, "EMAILS", set())
+    monkeypatch.setattr(app, "EMAILS", {"owner@example.test"})  # only a named owner lets an app in
     monkeypatch.setattr(app, "_CF_REJECTED", {})
     if not password:
         monkeypatch.setitem(app.AUTH, "password", None)
@@ -346,6 +346,16 @@ def test_the_consent_page_runs_on_a_cloudflare_sign_in_with_no_password_at_all(c
         assert r.status_code == 303
         got = at(app, TUNNEL).post("/api/connect/token", json={"code": code_of(r), "code_verifier": VERIFIER})
         assert got.status_code == 200 and got.json()["kind"] == "status"
+    finally:
+        app.CF.update(team=None, aud=None)
+
+
+def test_an_access_identity_that_is_no_named_owner_cannot_allow_an_app(connect_world, monkeypatch):  # noqa: F811
+    app, _ = cf_connect(connect_world, monkeypatch)
+    monkeypatch.setattr(app, "EMAILS", set())
+    try:
+        r = at(app, TUNNEL, headers={HDR: jwt()}).post("/connect", data={**GOOD, "decision": "allow", "csrf_token": form_token(app)})
+        assert r.status_code == 403 and "CC_ACCESS_EMAILS" in r.text and not app.fake.codes
     finally:
         app.CF.update(team=None, aud=None)
 

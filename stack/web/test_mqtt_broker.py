@@ -100,6 +100,13 @@ def scenario(port: int, restart) -> None:
     assert conf["state_topic"] == f"carcommand/{cid}/state" and conf["device"]["name"] == "Alpha"
     assert f"homeassistant/binary_sensor/carcommand_{cid}/lock/config" in got
     assert not any(VIN in t or VIN in p for t, p in got.items()), "the VIN never reaches the broker"
+    events = json.loads(got[f"homeassistant/event/carcommand_{cid}/events/config"])
+    assert events["state_topic"] == f"carcommand/{cid}/event" and "arrived" in events["event_types"]
+    seen = watcher(port, f"carcommand/{cid}/event")
+    assert pub.event(VIN, "arrived", "Alpha arrived at Work.", {"place": "Work", "at": "2026-03-01T20:00:00+00:00"})
+    assert wait_for(lambda: seen), "the event never arrived"
+    assert json.loads(seen[0]) == {"event_type": "arrived", "place": "Work", "at": "2026-03-01T20:00:00+00:00"}
+    assert f"carcommand/{cid}/event" not in collect(port), "an event is not retained"
 
     # The connection drops without a goodbye: the broker publishes the last will.
     pub.client.loop_stop()

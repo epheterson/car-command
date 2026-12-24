@@ -12,7 +12,12 @@ never reaches the broker):
   PREFIX/status            online / offline, the last will; every entity hangs on it
   PREFIX/<id>/state        one JSON object of the car's readings
   PREFIX/<id>/location     latitude, longitude and heading; only with MQTT_LOCATION=1
+  PREFIX/<id>/event        each thing the car does (started driving, arrived, charging finished...), as it happens,
+                           not retained: {"event_type", "place", "at"}, Home Assistant's event entity
 Discovery configs go to MQTT_DISCOVERY_PREFIX (default homeassistant), one per entity.
+
+An event's place is a name the owner gave a place, never an address or a position; its text (which
+falls back to the street address away from the named places) goes along only with MQTT_LOCATION=1.
 
 Location is the one thing that must stay on the owner's own network: it is published only when
 asked for, and when it is off any location entity an earlier run left behind is cleared.
@@ -29,6 +34,7 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import unquote, urlsplit
 
+from notify import CAR_KINDS
 from units import Units
 
 LOG = logging.getLogger("carcommand.mqtt")
@@ -153,6 +159,17 @@ def messages(prefix: str, disc: str, cars: dict[str, dict], location: bool, unit
 
         for key, name, extra in SENSORS:
             config("sensor", key, name, extra)
+        events = {
+            "name": "Events",
+            "has_entity_name": True,
+            "unique_id": f"carcommand_{cid}_events",
+            "state_topic": f"{base}/event",
+            "event_types": list(CAR_KINDS),
+            "availability_topic": avail,
+            "device": device,
+            "icon": "mdi:car-clock",
+        }
+        out[f"{disc}/event/carcommand_{cid}/events/config"] = json.dumps(events, sort_keys=True)
         for key, name, extra in BINARY:
             config("binary_sensor", key, name, extra)
         tracker = f"{disc}/device_tracker/carcommand_{cid}/location/config"
@@ -253,6 +270,21 @@ class Publisher(threading.Thread):
                 self.error = None
             return True
         except Exception as err:  # noqa: BLE001 - a broker that is down must not stop the site
+            self.error = f"Publish failed ({type(err).__name__})"
+            return False
+
+    def event(self, vin: str, kind: str, text: str, fields: dict) -> bool:
+        """One thing a car did, sent now and not retained: an automation acts on it once, and a late
+        subscriber is not told of what is over. Lost when the broker is away, like a missed alert."""
+        if not self.connected or self.client is None or kind not in CAR_KINDS:
+            return False
+        payload = {"event_type": kind, "place": fields.get("place"), "at": fields.get("at")}
+        if self.location:
+            payload["summary"] = text
+        try:
+            self.client.publish(f"{self.prefix}/{car_id(vin)}/event", json.dumps(payload, sort_keys=True), qos=QOS, retain=False)
+            return True
+        except Exception as err:  # noqa: BLE001 - a broker that is down must not stop the alert
             self.error = f"Publish failed ({type(err).__name__})"
             return False
 

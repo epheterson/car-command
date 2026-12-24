@@ -132,12 +132,16 @@ def chans(bare, monkeypatch):  # noqa: F811
     monkeypatch.setattr(bare.recorder, "email", (None, None, None))
     monkeypatch.setattr(bare.recorder, "pushover", (None, None))
     monkeypatch.setattr(bare.recorder, "hook", (None, None))
+    import recorder as rec
+
+    for name in ("send_discord", "send_telegram"):  # a removed channel is told so: nothing leaves a test
+        monkeypatch.setattr(rec, name, lambda *a, **k: True)
     return store
 
 
 def test_the_page_offers_every_kind_as_a_form_when_none_is_set_up(chans, client):  # noqa: F811
     page = client.get("/settings/alerts").text
-    for kind in ("discord", "telegram", "email", "pushover", "webhook"):
+    for kind in ("discord", "telegram", "email", "pushover", "ntfy", "webhook"):
         assert f'action="/settings/alerts/channel/{kind}/add"' in page, kind
     assert "No channel set up" in page
 
@@ -305,3 +309,12 @@ def test_a_switch_saved_in_the_background_answers_json(bare, chans, client):  # 
     r = client.post("/settings/alerts", data=form(bare, {"routes_shown": "1", "routes_kinds": "parked", "route_parked_discord": "on"}), headers={"accept": "application/json"})
     assert r.status_code == 200 and r.json() == {"ok": True}
     assert json.loads(chans.rows["alert_routes"])["parked"] == ["discord"]
+
+
+def test_an_ntfy_channel_defaults_its_server_is_sealed_and_says_where_alerts_go(bare, chans, client):  # noqa: F811
+    assert "Alerts pass through this server" in client.get("/settings/alerts").text
+    bad = client.post("/settings/alerts/channel/ntfy/add", data=form(bare, {"ntfy_topic": "no spaces/slashes"}))
+    assert bad.status_code == 400 and bare.recorder.channels() == []
+    r = client.post("/settings/alerts/channel/ntfy/add", data=form(bare, {"ntfy_topic": "alpha-secret-topic"}))
+    assert r.status_code == 303 and "alpha-secret-topic" not in chans.rows["alert_channel:ntfy"]
+    assert bare.recorder.confs()["ntfy"] == {"topic": "alpha-secret-topic", "server": "https://ntfy.sh", "token": ""}

@@ -801,8 +801,6 @@ def test_the_map_cells_name_the_car_and_the_page_picks_its_colour(monkeypatch):
 
 
 def test_saving_a_look_forgets_the_identities_after_the_commit(monkeypatch):
-    import asyncio
-
     app = _app(monkeypatch)
     events = []
 
@@ -827,9 +825,6 @@ def test_saving_a_look_forgets_the_identities_after_the_commit(monkeypatch):
         query_params = {}
         headers = {}
 
-        async def form(self):
-            return Form(look="V1", csrf_token="x")
-
     real = app._cache.pop
 
     class Cache(dict):
@@ -844,7 +839,7 @@ def test_saving_a_look_forgets_the_identities_after_the_commit(monkeypatch):
     monkeypatch.setattr(app, "settings_changed", lambda: None)
     monkeypatch.setattr(app, "capacities", lambda: [])
     monkeypatch.setattr(app, "save_look", lambda conn, form: events.append("save"))
-    asyncio.run(app.settings_save(Req(), "cars"))
+    app.settings_save(Req(), "cars", Form(look="V1", csrf_token="x"))
     assert events.index("save") < events.index("commit") < events.index("forget")
 
 

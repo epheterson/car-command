@@ -196,6 +196,20 @@ def test_with_the_camera_a_watch_that_saw_nothing_looks_again_while_the_car_stil
     assert a.step("V", {"lat": south(10), "lon": HOME["lon"], "mph": 2, "driving": True}, t + timedelta(seconds=200)) == [("missed", {})]  # three looks, then it rests
 
 
+def test_with_the_camera_a_car_driving_away_inside_home_is_not_watched_again():
+    a = camera(model())
+    for i, d in enumerate([2000, 1000, 600]):
+        a.step("V", {"lat": south(d), "lon": HOME["lon"], "mph": 25}, T0 + timedelta(seconds=45 * i))
+    trip = a.trips["V"]
+    trip.go = None
+    t = T0 + timedelta(seconds=300)
+    first = a.step("V", {"lat": south(80), "lon": HOME["lon"], "mph": 8, "driving": True}, t)
+    assert [k for k, _ in first] == ["schedule"]
+    trip.go = None
+    away = a.step("V", {"lat": south(130), "lon": HOME["lon"], "mph": 15, "driving": True}, t + timedelta(seconds=10))
+    assert "schedule" not in [k for k, _ in away] and trip.rewatched == 1
+
+
 def test_with_the_camera_a_car_parked_inside_home_is_not_watched_again():
     a = camera(model())
     for i, d in enumerate([2000, 1000, 600]):

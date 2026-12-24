@@ -173,4 +173,15 @@ After the first release run:
   ```
 
 - The Scorecard badge in the README shows a score from the first run of `scorecard.yml` on main (it publishes only from the default branch of a public repository). Run it by hand once the settings above are in, so the first score counts them: `gh workflow run scorecard.yml --repo "$R"`.
-- Then, in the README, the star-history block can be uncommented once there are stars worth charting.
+- Then, once there are stars worth charting, add this block to the README before Credits:
+
+```html
+## Star history
+
+<a href="https://star-history.com/#epheterson/car-command&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=epheterson/car-command&type=Date&theme=dark">
+    <img alt="Star history" src="https://api.star-history.com/svg?repos=epheterson/car-command&type=Date" width="600">
+  </picture>
+</a>
+```

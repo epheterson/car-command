@@ -181,6 +181,14 @@ def test_a_stationary_run_breaks_the_drive_only_after_five_minutes():
     assert len(dr.plan_drives(states, day(7), now=NOW)) == 2
 
 
+def test_a_lost_signal_drive_keeps_its_silent_flag_on_the_last_piece_left_after_a_stationary_tail():
+    t = lambda m, s=0: at(0, 0) + timedelta(minutes=m, seconds=s)  # noqa: E731
+    states = [st(t(0), t(30), "DRIVING")]
+    fx = fixes(t(0, 10), t(10), 100, 105) + still(t(10, 46), t(20), 105)  # then the readings stop, the car still "driving"
+    drives = dr.plan_drives(states, fx, now=t(120))
+    assert len(drives) == 1 and drives[0]["silent"] is True
+
+
 def test_a_drive_going_now_or_just_over_waits():
     states = [st(at(0, 0), at(0, 30), "DRIVING")]
     fx = fixes(at(0, 0, 10), at(0, 30), 100, 120)
@@ -398,3 +406,47 @@ def test_car_on_rows_already_right_are_not_rewritten():
     assert history.apply_car_on(conn, "VIN-ALPHA", P0 - timedelta(days=1), PNOW, car) is False
     assert [s for s, _ in conn.sql if not s.startswith("SELECT")] == []
     assert history.apply_car_on(conn, "VIN-ALPHA", P0 - timedelta(days=1), PNOW, []) is True
+
+
+def rec(t, state):
+    return {"at": t, "state": state}
+
+
+def test_readings_beside_the_plugins_rows_add_nothing():
+    readings = [rec(f["at"], "Driving") for f in BLIP_FIXES]
+    assert dr.fill_holes(BLIP_STATES, readings) == sorted(BLIP_STATES, key=lambda s: s["first"])
+
+
+def test_a_dead_plugin_is_filled_from_the_recorder_and_its_drive_comes_back():
+    """The plugin's last row ends at 00:30; the recorder goes on to see the car woken, driven and parked."""
+    states = [st(at(0, 0), at(0, 30), "PARKED")]
+    drive = fixes(at(2, 10), at(2, 40), 1000.0, 1020.0)
+    readings = [rec(at(1, 0), "Sleeping"), rec(at(2, 5), "Ready")] + [rec(f["at"], "Driving") for f in drive] + [rec(at(2, 41), "Ready"), rec(at(2, 50), "Idle"), rec(at(3, 0), "Mystery")]
+    filled = dr.fill_holes(states, readings)
+    assert [(s["state"], s["first"], s["last"]) for s in filled] == [
+        ("PARKED", at(0, 0), at(0, 30)),
+        ("OFFLINE", at(1, 0), at(2, 5)),
+        ("IGNITION_ON", at(2, 5), at(2, 10)),
+        ("DRIVING", at(2, 10), at(2, 41)),
+        ("IGNITION_ON", at(2, 41), at(2, 50)),
+        ("PARKED", at(2, 50), at(2, 50)),  # an unknown status is not a state; the last run ends at its own reading
+    ]
+    wanted = dr.plan_drives(filled, drive + still(at(2, 41), at(2, 50), 1020.0), [], NOW)
+    assert len(wanted) == 1 and wanted[0]["start"] <= at(2, 10)
+    assert abs((wanted[0]["end"] - at(2, 40)).total_seconds()) <= 60
+
+
+def test_a_row_stretched_over_the_silence_does_not_hide_its_drives():
+    """Nov 2026: back after two days, the plugin found the car still OFFLINE and moved that row's end to now."""
+    states = [st(at(0, 0), at(5, 0), "OFFLINE"), st(at(5, 1), at(5, 2), "PARKED")]
+    drive = fixes(at(2, 10), at(2, 40), 1000.0, 1020.0)
+    readings = [rec(at(1, 0), "Sleeping"), rec(at(2, 5), "Ready")] + [rec(f["at"], "Driving") for f in drive] + [rec(at(2, 41), "Ready"), rec(at(2, 50), "Idle"), rec(at(3, 30), "Sleeping")]
+    filled = dr.fill_holes(states, readings)
+    assert [(s["state"], s["first"], s["last"]) for s in filled if s not in states] == [
+        ("IGNITION_ON", at(2, 5), at(2, 10)),
+        ("DRIVING", at(2, 10), at(2, 41)),
+        ("IGNITION_ON", at(2, 41), at(2, 50)),
+        ("PARKED", at(2, 50), at(2, 50)),  # the stop that ends it; the sleep after agrees with the row and adds nothing
+    ]
+    wanted = dr.plan_drives(filled, drive + still(at(2, 41), at(2, 50), 1020.0), [], NOW)
+    assert len(wanted) == 1 and abs((wanted[0]["end"] - at(2, 40)).total_seconds()) <= 60

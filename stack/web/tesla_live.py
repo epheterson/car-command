@@ -198,6 +198,12 @@ class _Sub:
         self.s.close(0)
 
 
+# A drive is over in the replay a minute in park or three with no gear (tesla_stream.PARK_END,
+# DRIVE_END); a rebuild a minute past the later of them writes it. Before (11-25), the stream
+# rebuilt hourly only: a Model Y two hours into its day read "stayed put" on Now.
+ENDED_WAIT = max(tesla_stream.PARK_END, tesla_stream.DRIVE_END) + timedelta(minutes=1)
+
+
 class TeslaStream:
     def __init__(self, connect, url: str | None = None, tz=DEFAULT_TZ, socket_factory=zmq_socket, rebuild_every_s: int = 3600, clock=None) -> None:
         self.connect, self.url, self.tz = connect, url, tz
@@ -214,6 +220,7 @@ class TeslaStream:
         self.lost = 0  # records dropped because the database was away longer than HELD_MAX lasts
         self.backoff = 1
         self.last_rebuild: dict[str, datetime] = {}
+        self.ended: dict[str, datetime] = {}  # vin -> when its drive ended: rebuilt once the replay would call it over, not on the hour
         self.last_prune: datetime | None = None
         # The live position, for a car whose history the stream writes: the newest of each
         # LIVE_FIELDS value, written with each flush when the car has moved (Now stays fresh
@@ -274,6 +281,7 @@ class TeslaStream:
         c = self.carried.setdefault(vin, {})
         if c.get("_at") is not None and at < c["_at"]:
             return  # a resent record from before what is already carried
+        was_driving = c.get("Gear") in tesla_stream.DRIVING_GEARS
         for d in record.get("data") or []:
             k = d.get("key") if isinstance(d, dict) else None
             if k in identity.STREAM_KEYS:
@@ -292,6 +300,8 @@ class TeslaStream:
                 c[k] = v
                 if k == "Location":
                     self.moved.add(vin)
+        if was_driving and c.get("Gear") not in tesla_stream.DRIVING_GEARS:
+            self.ended[vin] = at  # parked, or the gear gone with the car out of reach
         c["_at"] = at
 
     def route(self, vin: str, now: datetime | None = None) -> dict | None:
@@ -361,7 +371,8 @@ class TeslaStream:
             floor = _t(conn.execute("SELECT MAX(last_at) FROM cc_imports WHERE vin = %s AND id <> %s", (vin, import_id(vin))).fetchone())[0]
             done = _t(conn.execute("SELECT last_at FROM cc_imports WHERE id = %s", (import_id(vin),)).fetchone())
             resume = done[0] if done else None
-            since = min(now - 3 * WINDOW, (resume - timedelta(hours=1) - WINDOW) if resume else now)
+            nominal = min(now - WINDOW, resume - timedelta(hours=1) if resume else now)
+            since = min(now - 3 * WINDOW, history_writer.open_window(conn, vin, nominal, floor) - WINDOW)  # far enough back for a charge days long
             rows = conn.execute("SELECT record FROM cc_tesla_raw WHERE vin = %s AND at >= %s AND kind IN ('V', 'connectivity') ORDER BY at", (vin, since)).fetchall()
             payloads = [r["record"] if isinstance(r, dict) else r[0] for r in rows]
             recs = with_silence(tesla_stream.records([p if isinstance(p, dict) else json.loads(p) for p in payloads]), until=now)
@@ -369,6 +380,8 @@ class TeslaStream:
             # where each drive navigated to, kept whoever writes the car's history
             tesla_nav.save(conn, tesla_nav.per_drive(recs, samples))
             start = window_start(samples, now, None if watching else floor, resume)
+            if start is not None:
+                start = history_writer.open_window(conn, vin, start, None if watching else floor)
             samples = [s for s in samples if start is not None and s["time"] >= start]
             if not samples:
                 return None
@@ -414,9 +427,12 @@ class TeslaStream:
         except Exception as err:  # noqa: BLE001 - the rebuilds below say the database's trouble
             LOG.warning("tesla stream: which cars it writes: %s", err)
         for vin in sorted(self.vins):
-            last = self.last_rebuild.get(vin)
-            if last is not None and (now - last).total_seconds() < self.rebuild_every_s:
+            last, ended = self.last_rebuild.get(vin), self.ended.get(vin)
+            done = ended is not None and now - ended >= ENDED_WAIT  # the drive just over: on the trips list now, not within the hour
+            if last is not None and (now - last).total_seconds() < self.rebuild_every_s and not done:
                 continue
+            if done:
+                self.ended.pop(vin, None)
             self.last_rebuild[vin] = now  # tried, whatever comes of it: the next try is an hour on
             try:
                 counts = self.rebuild(vin, now)

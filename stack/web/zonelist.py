@@ -3,12 +3,25 @@ UTC offset right now ("Los Angeles (UTC−7)"). Pure: the clock comes from the c
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from functools import lru_cache
-from zoneinfo import ZoneInfo, available_timezones
+from importlib.resources import files
+from zoneinfo import TZPATH, ZoneInfo, available_timezones
 
 REGIONS = ("Africa", "America", "Antarctica", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific")
 MINUS = "−"  # a real minus sign, as the page shows other negative figures
+
+
+def zone(name: str | None) -> ZoneInfo:
+    """The zone of that name, Los Angeles for none. Debian leaves the old names (US/Pacific) out of its
+    zone files, so Postgres does not know them: one the system lacks becomes the name it goes by now,
+    from the tzdata package's list of links."""
+    name = name or "America/Los_Angeles"
+    if not any(os.path.isfile(os.path.join(d, name)) for d in TZPATH):
+        links = (line.split() for line in files("tzdata").joinpath("zoneinfo", "tzdata.zi").read_text().splitlines() if line.startswith("L "))
+        name = next((now for _, now, old in links if old == name), name)
+    return ZoneInfo(name)
 
 
 def offset_label(minutes: int) -> str:

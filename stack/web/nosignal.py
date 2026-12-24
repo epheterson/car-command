@@ -36,7 +36,8 @@ import math
 import os
 import sys
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+
+import zonelist
 
 DDL = """
 CREATE TABLE IF NOT EXISTS cc_gap_drives (
@@ -216,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--vin", help="one car (default: every car)")
     ap.add_argument("--write", action="store_true", help="add the drives (the default only lists them)")
     args = ap.parse_args(argv)
-    tz = ZoneInfo(os.environ.get("TZ", "America/Los_Angeles"))
+    tz = zonelist.zone(os.environ.get("TZ"))
     since = datetime.fromisoformat(args.since)
     if since.tzinfo is None:
         since = since.replace(tzinfo=tz)

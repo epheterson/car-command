@@ -278,3 +278,50 @@ def test_charged_to_shares_are_of_every_charge_and_bars_of_the_top_row():
     ends = {e["level"]: e for e in charging_summary([mk(80), mk(80), mk(80), mk(100)])["ends"]}
     assert (ends[80]["share"], ends[100]["share"]) == (0.75, 0.25), "three of four charges, and one of four"
     assert (ends[80]["bar"], round(ends[100]["bar"], 2)) == (1.0, 0.33)
+
+
+def wall_session(**more):
+    """A six-hour AC home charge the car says added 40 kWh, and the charger's volts and amps for it: 240 V at 31 A, 44.6 kWh."""
+    start = datetime(2026, 9, 14, 7, 0, tzinfo=timezone.utc)
+    s = {"id": 1, "session_start_date": start, "session_end_date": start + timedelta(hours=6), "session_position_latitude": 1.0, "session_position_longitude": 2.0}
+    return {**s, "real_charged": 40.0, "charging_type": "AC", **more}, [(start + timedelta(minutes=5 * i), start + timedelta(minutes=5 * i), 240.0, 31.0) for i in range(72)]
+
+
+def test_an_ac_charge_the_charger_measured_is_priced_on_what_it_delivered():
+    s, el = wall_session()
+    seen = {}
+    _i, kwh, cost, _plan, _home, off, part, peak, *_ = charge_facts([s], [], PT, lambda a, b: True, electrics=el, drawn=seen)[0]
+    assert kwh == 40.0 and off + part + peak == pytest.approx(40.0), "the energy shown is still what reached the battery"
+    assert seen[1] == pytest.approx(44.64) and cost == pytest.approx(44.64 * 0.40)
+
+
+def test_a_charge_with_no_measurement_that_fits_keeps_the_battery_figure():
+    s, el = wall_session()
+    one_phase_of_three = [(a, b, v, amps / 3) for a, b, v, amps in el]
+    for electrics in ((), el[:30], one_phase_of_three):  # none, under half the charge, a third of the power
+        seen = {}
+        assert charge_facts([s], [], PT, lambda a, b: True, electrics=electrics, drawn=seen)[0][2] == pytest.approx(40.0 * 0.40) and not seen
+    hand, _ = wall_session(real_cost=12.0)
+    assert charge_facts([hand], [], PT, lambda a, b: True, electrics=el)[0][2] == 12.0, "what was typed in stands"
+
+
+def test_a_car_with_no_rated_mile_figure_still_gets_the_rate_that_prices_its_drives():
+    """A car only the connector logs has no metered charges, so no rated-mile constant; it was left with no home rate and no drive cost."""
+    import facts
+
+    kept = []
+
+    class Conn:
+        def execute(self, sql, params=None):
+            if sql.lstrip().startswith("INSERT INTO cc_vehicle_facts"):
+                kept.append((sql, params))
+            self.row = {"rate": 0.31, "est": False} if "cc_charge_facts" in sql else {"n": 0, "k": None}
+            return self
+
+        def fetchone(self):
+            return self.row
+
+    assert facts.fill_vehicle_facts(Conn(), "ALPHA") is None
+    ((sql, params),) = kept
+    assert params == ("ALPHA", None, None, 0.31, False)
+    assert "COALESCE(EXCLUDED.kwh_per_rated_mi, cc_vehicle_facts.kwh_per_rated_mi)" in sql, "an earlier figure is not wiped"

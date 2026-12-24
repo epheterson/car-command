@@ -11,6 +11,10 @@ Commands below use `docker compose -f stack/docker-compose.yml` from the checkou
 
 `setup_code.py` prints `no setup code: a password is already set (or the site has not started yet)`. On a new install, wait a minute for the site's first start and run it again. If a password is set, sign in with it, or see [Locked out](install.md#locked-out).
 
+## `docker exec` is denied, or finds no container
+
+Synology and some Linux hosts need `sudo docker exec ...`. The container's name is the one after `--name` in your run line (`carcommand` here, `carcommand-demo` for the demo). On Unraid, run `carcommand web python3 setup_code.py` in the container's console instead. [Platforms](install.md#platforms).
+
 ## The setup code is asked for on my home network
 
 The first password needs no code only from a device on your home network that reaches the site directly, in the first hour after its first start. On Docker Desktop (Mac, Windows), through a proxy, or after the first hour, use the code. [Signing in](install.md#signing-in) has the rules.
@@ -29,7 +33,7 @@ Docker says the port is already allocated, or the address is in use. Publish ano
 
 ## "Pool overlaps with other one on this address space"
 
-Compose pins two subnets, `192.168.61.0/24` and `192.168.62.0/24`. If either is taken on your host, set `CC_SUBNET` or `CC_TESLA_SUBNET` in `stack/.env` to a free range.
+Compose pins four subnets, `192.168.61.0/24` to `192.168.64.0/24`. If one is taken on your host, set its variable in `stack/.env` to a free range: `CC_SUBNET` (.61), `CC_TESLA_SUBNET` (.62), `CC_TESLA_COMMANDS_SUBNET` (.63) or `CC_TESLA_PROXY_OUT_SUBNET` (.64).
 
 ## A change to `.env` or `-e` did nothing
 
@@ -49,6 +53,10 @@ An empty file means no token. Signing in to Lucid on **Settings › Cars and sou
 ## Lucid stops answering
 
 Lucid rate-limits per account. Run one logger per account: not Car Command beside another tool polling the same Lucid account. The Lucid app alongside is fine.
+
+## My Lucid shows nothing before the day I connected
+
+Lucid offers no history to import, so the log starts the day you connect ([Lucid](lucid.md)).
 
 ## A brand added in Settings stopped
 

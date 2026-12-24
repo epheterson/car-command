@@ -67,16 +67,6 @@ def test_a_span_label_cuts_to_the_shorter_month():
     assert span_label((2026, 2), 31) == "Feb 1–28" and span_label((2026, 3), 1) == "Mar 1" and span_label((2024, 2), 30) == "Feb 1–29"
 
 
-def test_vs_average_bars_scale_to_their_track_and_clamp_with_a_cap():
-    from statspage import vbar
-
-    assert vbar(None) is None
-    assert vbar(0.12) == {"side": "up", "w": 12.0, "cap": False}
-    assert vbar(-0.5) == {"side": "down", "w": 50.0, "cap": False}
-    assert vbar(1.45) == {"side": "up", "w": 100.0, "cap": True}, "+145% fills its half and is capped, never longer"
-    assert vbar(7.0)["w"] == 100.0 and vbar(0.0)["side"] == "flat"
-
-
 def test_the_month_in_progress_bar_carries_a_projected_extension():
     months = by_month([row(2026, 10, 60), row(2026, 9, 400), row(2026, 8, 380)])
     g = bars({"V1": months}, ["V1"], (2026, 10), (2026, 8), Units(), n=3, proj=372.0)

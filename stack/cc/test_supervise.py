@@ -908,5 +908,64 @@ def test_a_refused_lucid_sign_in_is_said_in_words_not_by_class_name():
         pass
 
     assert "APIError" not in lucid_failure(APIError("bad password for owner@example.com")) and "owner@" not in lucid_failure(APIError("owner@example.com"))
-    assert lucid_failure(APIError()).startswith("Lucid did not accept the sign-in")
+    assert "did not finish" in lucid_failure(APIError()) and "password" not in lucid_failure(APIError()), "an unknown failure is not blamed on the password"
     assert lucid_failure(ConnectionError()).startswith("Lucid could not be reached")
+
+    def coded(name):
+        err = APIError("owner@example.com")
+        err.code = type("Code", (), {"name": name})()
+        return lucid_failure(err)
+
+    assert coded("UNAUTHENTICATED").startswith("Lucid did not accept the sign-in")
+    assert coded("RESOURCE_EXHAUSTED").startswith("Lucid is limiting sign-ins") and "password" not in coded("RESOURCE_EXHAUSTED")
+    assert coded("UNAVAILABLE").startswith("Lucid could not be reached")
+    assert "(INTERNAL)" in coded("INTERNAL") and "owner@" not in coded("INTERNAL")
+
+
+def test_a_database_plugin_that_stops_checking_in_gets_carconnectivity_started_again(tmp_path):
+    """Nov 2026: the plugin's thread died on a database restart and wrote nothing for two days."""
+    clock = {"t": 1000.0}
+    beat = {"at": 5000.0}
+    wall = {"t": 5000.0}
+    db = DB()
+    s, children = make(tmp_path, db, clock=lambda: clock["t"], wall=lambda: wall["t"], beat=lambda: beat["at"])
+    s.start()
+
+    def later(seconds, beating=True):
+        clock["t"] += seconds
+        wall["t"] += seconds
+        if beating:
+            beat["at"] = wall["t"] - 5
+
+    later(60)
+    assert s.tick() is False, "inside the start's trial nothing is judged"
+    later(200)
+    assert s.tick() is False and len(children) == 1, "checking in: left alone"
+    later(200, beating=False)
+    assert s.tick() is True and children[0].stopped and len(children) == 2, "silent for 200 s: started again"
+    later(200, beating=False)
+    assert s.tick() is False and len(children) == 2, "silent again inside fifteen minutes: no second Lucid login yet"
+    later(800, beating=False)
+    assert s.tick() is True and len(children) == 3
+    beat["at"] = None
+    later(1000, beating=False)
+    assert s.tick() is False and len(children) == 3, "a tree it cannot read is not a dead plugin"
+
+
+def test_the_plugins_beat_is_read_from_the_rest_tree(monkeypatch):
+    import io
+    import urllib.request
+
+    import supervise
+
+    seen = {}
+
+    def urlopen(req, timeout):
+        seen["url"], seen["auth"] = req.full_url, req.get_header("Authorization")
+        return io.BytesIO(b'{"healthy": {"val": false, "upd": "2026-11-10T06:23:33.570134+00:00"}}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert supervise.plugin_beat({"REST_USER": "u", "REST_PASSWORD": "p"}) == 1794291813.570134
+    assert seen["url"].endswith("/plugins/database") and seen["auth"] == "Basic dTpw"
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: (_ for _ in ()).throw(OSError("refused")))
+    assert supervise.plugin_beat({}) is None

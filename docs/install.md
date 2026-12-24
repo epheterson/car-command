@@ -2,7 +2,7 @@
 
 ## What you need
 
-Docker on an amd64 or arm64 host: a small server, a NAS that runs containers, a Mac mini, a Raspberry Pi 5 with an SSD.
+Docker on an amd64 or arm64 host that stays on: a small server, a NAS that runs containers, a Mac mini, a mini PC ([platform notes](#platforms)). There is no hosted version, and a laptop that sleeps leaves gaps in the log.
 
 - **Docker.** Compose installs also need Docker Compose v2 (`docker compose`, not `docker-compose`), `git`, `make`, `bash` and `openssl`.
 - **Memory:** about 650 MB for the site, the database and the connector together (site 330 MB, database 170 MB, connector 125 MB). The [local maps add-on](maps.md) uses about 2.5 GB more.
@@ -18,7 +18,7 @@ The one container is the simple way. Docker Compose runs the same parts as separ
 docker run -d --name carcommand --restart unless-stopped --stop-timeout 30 -p 3044:3044 -v carcommand:/data ghcr.io/epheterson/car-command
 ```
 
-Get the setup code with `docker exec carcommand carcommand web python3 setup_code.py`, open `http://<host>:3044` and choose a password with it; the site then asks for your time zone, units and currency on `/hello`. Add a source on **Settings › Cars and sources**, or bring a TeslaFi export or a TeslaMate database in from **Settings › Cars and sources › Bring history in** (the [command line](sources.md#importing-history) does the same). Units, currency, time zone and rates are in Settings.
+Get the setup code with `docker exec carcommand carcommand web python3 setup_code.py`. Docker Desktop (Mac, Windows) always asks for it; on Linux it is skipped from your home network in the first hour, and never hurts ([why](#signing-in)). Open `http://<host>:3044` and choose a password with the code; the site then asks for your time zone, units and currency on `/hello`. Add a source on **Settings › Cars and sources**, or bring a TeslaFi export or a TeslaMate database in from **Settings › Cars and sources › Bring history in** (the [command line](sources.md#importing-history) does the same). Units, currency, time zone and rates are in Settings.
 
 The first start generates the database password, the connector's passwords and two keys: one seals your sources (`CC_SECRET_KEY`), the other signs sessions (`CC_SECRET`). It creates the database and starts the site and the connector.
 
@@ -125,6 +125,20 @@ Sign in with the same password. To go back: `docker stop carcommand` and `docker
 
 The Tesla stream's node comes along (its Tailscale state, so the cars keep streaming to the same name), with `TESLA_STREAM_HOST`. `MAPS_URL` is not carried over; the maps add-on stays with compose for now. A `TESLAMATE_DB_URL` naming a compose host must be reachable from the new container.
 
+## Platforms
+
+Run here: Docker on a Mac mini (arm64); CI builds the image for amd64 and arm64 and starts it on amd64. The notes below are for hosts we have not run, and follow from how the container works: one image, `-p 3044:3044`, everything in `/data`. Postgres lives in `/data`, so it must be a local disk or a Docker volume, never an SMB or NFS share.
+
+- **Synology (Container Manager, DSM 7.2).** Make a shared folder such as `/volume1/docker/carcommand`, then over SSH:
+  ```sh
+  sudo docker run -d --name carcommand --restart unless-stopped --stop-timeout 30 -p 3044:3044 -v /volume1/docker/carcommand:/data ghcr.io/epheterson/car-command
+  sudo docker exec carcommand carcommand web python3 setup_code.py
+  ```
+  It then shows in Container Manager. Use `sudo` for every `docker` command over SSH.
+- **Unraid.** Docker › Add Container: repository `ghcr.io/epheterson/car-command`, a port 3044 to 3044, a path `/data` to `/mnt/user/appdata/carcommand`, and `--stop-timeout 30` under Extra Parameters. Get the setup code from the container's console: `carcommand web python3 setup_code.py`.
+- **Docker in a Proxmox LXC.** Turn on Nesting (and keyctl) under the container's Options › Features, install Docker inside it, and use the run line above. A VM needs none of that.
+- **Raspberry Pi.** The image is built for arm64, the architecture of the Mac mini it runs on here. Use a 64-bit OS and an SSD rather than an SD card. We have not run it on a Pi of any model, so a Pi 4 is untested; mind the memory ([what you need](#what-you-need)).
+
 ## Docker Compose
 
 Commands here run from the checkout's root. The `make` targets marked "over ssh" run on the host named in `Makefile.local` ([another host](#running-it-on-another-host)); on the machine that runs the stack, use the `docker compose` command beside each.
@@ -153,17 +167,20 @@ Car Command can publish each car's state to an MQTT broker, with Home Assistant'
 
 Per car, one device with these entities: state (driving, charging, parked or asleep), battery %, range, charging power (kW), charge limit %, plugged in, lock, inside temperature, odometer and last updated. Distances and temperatures follow Settings › Units (km and °C when metric), and the entities' units to match. Everything is retained: the state topic is `PREFIX/<id>/state`, where `<id>` is a short hash of the VIN, so the VIN never reaches the broker, one JSON object, sent when something in it changes and all over again every ten minutes. `PREFIX/status` says `online`, and `offline` through the broker's last will if Car Command goes away, which makes every entity unavailable in Home Assistant. A broker that is down never affects the site; it reconnects with a wait that grows to two minutes, and Settings › Data › Integrations shows MQTT as connected, off, or the error.
 
+Each car also gets an **Events** entity: Home Assistant's event entity, for automations that start when a car sets off, arrives, parks, finishes charging and the rest (every alert kind but Car Command's own news). Each one goes to `PREFIX/<id>/event` as it happens, not retained, as `{"event_type": "driving", "place": "Home", "at": "<UTC time>"}`, whatever Settings › Alerts sends where. `place` is the name you gave a place (the one left, for `driving`), or null away from your places, never an address. The message's text joins it as `summary` only with `MQTT_LOCATION=1`, since away from your places it says the street address. An automation's trigger: platform `state` on `event.<car>_events`, with a condition on `trigger.to_state.attributes.event_type` and `place`. The alert webhook (`ALERT_WEBHOOK_URL`) carries the same `car`, `place` and `at` beside its `kind` and `summary`, for a hub without MQTT.
+
 Location is off by default and is the one thing to think about: a car's position is retained on the broker for anyone who can read it. Turn it on only when the broker is on your own network and not reachable from outside it. Switching it off again clears the retained location entities.
 
 ## Try it with demo data
 
-`make demo` (in the one container, `docker exec carcommand carcommand demo`) generates six weeks of a fictional Model 3 around Springfield, Illinois as a TeslaFi export, imports it, and names its five places. The README's screenshots are of it.
+`make demo` (in the one container, `docker exec carcommand carcommand demo`) generates six weeks of a fictional Lucid Gravity named Comet around Springfield, Illinois, imports it, and names its five places. The README's screenshots are of it.
 
 The demo car and, on an install with no plan of its own, the demo's rate plan stay in whatever install you load them into, and there is no button to remove them. Look around in a throwaway container on another port:
 
 ```sh
 docker run -d --name carcommand-demo -p 3045:3044 -v carcommand-demo:/data ghcr.io/epheterson/car-command
-docker exec carcommand-demo carcommand demo        # then open http://<host>:3045
+docker exec carcommand-demo carcommand demo
+docker exec carcommand-demo carcommand web python3 setup_code.py   # then open http://<host>:3045
 docker stop carcommand-demo && docker rm carcommand-demo && docker volume rm carcommand-demo
 ```
 
@@ -197,6 +214,17 @@ On plain http (`http://box:3044`) the sign-in cookie and any password cross the 
 - **Tailscale Serve**, for your own devices: `tailscale serve --bg 3044` on the host, then open `https://<host>.<tailnet>.ts.net`.
 - **Caddy** in front, with a name you own: see [Behind a reverse proxy](#behind-a-reverse-proxy).
 - **A Cloudflare tunnel** with Access in front: see [Behind Cloudflare Access](#behind-cloudflare-access).
+
+## On your phone
+
+Car Command is a web app, not a store app. One way to reach it from anywhere, with https and without opening a port at home:
+
+1. Install Tailscale on the host and on your phone, signed in to the same tailnet. In Tailscale's admin console, turn on MagicDNS and HTTPS certificates.
+2. On the host: `tailscale serve --bg 3044`.
+3. On the phone, open `https://<host>.<tailnet>.ts.net`.
+4. Add it to the Home Screen. iPhone: Safari › Share › Add to Home Screen. Android: Chrome › menu › Add to Home screen (or Install app). It then opens full screen like an app.
+
+That address is https at a name, so passkeys work, and the commands that open the car can be confirmed with one (or the PIN). Other ways in (a reverse proxy, Cloudflare Access) are below.
 
 ## Behind a reverse proxy
 

@@ -301,3 +301,76 @@ def test_a_charge_written_while_charging_loses_the_facts_of_its_old_end():
     write_history(conn, VIN, "Alpha", "Tesla", "Model 3", 75.0, out, "teslafi-live:" + VIN, "x", timezone.utc, rolling=True)
     assert [c["id"] for c in conn.rows("charging_sessions")] == [sid]
     assert conn.rows("cc_charge_facts") == [], "range added was taken half an hour in"
+
+
+class Spans(Conn):
+    """The store answering the stored sessions' query too (history_writer.stored_spans)."""
+
+    def execute(self, sql, params=None):
+        if sql.startswith("SELECT session_start_date, COALESCE"):
+            vin, since = params
+            self.result = [(r["session_start_date"], r["session_end_date"]) for r in self.rows("charging_sessions") if r["vin"] == vin and r["session_end_date"] >= since]
+            return self
+        return super().execute(sql, params)
+
+
+def awake_rows(until):
+    """Five-minute feed rows of a car that never sleeps: a 40-minute drive at D1+2h, a three-hour charge at D1+5h."""
+    rows, at, odo, added = [], D1, 1000.0, 0.0
+    while at <= until:
+        since = at - D1
+        row = {"vin": VIN, "battery_level": "70", "latitude": "39.78", "longitude": "-89.65", "charging_state": "Disconnected", "odometer": f"{odo:.1f}", "state": "online", "shift_state": "P"}
+        if 2 * H <= since <= 2 * H + 8 * M5:
+            odo += 3.0
+            row.update(shift_state="D", speed="30", driveNumber="1", odometer=f"{odo:.1f}")
+        if 5 * H <= since <= 8 * H:
+            added += 1.0
+            row.update(charging_state="Charging", chargeNumber="1", charge_energy_added=f"{added}", charger_power="7")
+        rows.append({"vin": VIN, "at": at, "data": row})
+        at += M5
+    return rows
+
+
+def test_a_rebuild_with_no_sleep_to_open_at_never_shortens_a_finished_drive_or_charge(monkeypatch):
+    import teslafi_live
+
+    monkeypatch.setattr(teslafi_live, "fill_after_import", lambda *a, **k: None)
+    conn = Spans()
+    conn.tables["cc_teslafi_rows"] = awake_rows(D1 + 48 * H)
+    p = teslafi_live.TeslaFiPoller([], connect=lambda: conn, tz=timezone.utc)
+
+    def sessions():
+        trips = [(t["start_date"], t["destination_date"]) for t in conn.rows("trips")]
+        return trips, [(c["session_start_date"], c["session_end_date"], c["real_charged"]) for c in conn.rows("charging_sessions")]
+
+    p.rebuild(VIN, D1 + 20 * H)
+    whole = sessions()
+    assert len(whole[0]) == 1 and len(whole[1]) == 1
+    for edge in (2 * H + 4 * M5, 6.5 * H, 8 * H):  # 36 hours back falls inside the drive, inside the charge, at its end
+        p.rebuild(VIN, D1 + edge + 36 * H)
+        assert sessions() == whole
+
+
+def test_the_window_never_opens_before_another_imports_end_and_leaves_its_last_session_to_it():
+    import history_writer
+
+    conn = Spans()
+    conn.rows("trips").append({"vin": VIN, "start_date": D1, "destination_date": D1 + H})
+    floor = D1 + H  # the export ends mid-drive
+    assert history_writer.open_window(conn, VIN, floor, floor) == floor + history_writer.CUT
+    assert history_writer.open_window(conn, VIN, D1 + H / 2, None) == D1 - history_writer.PAD - history_writer.CUT
+    assert history_writer.open_window(conn, VIN, D1 + 2 * H, floor) == D1 + 2 * H, "nothing to cut"
+
+
+def test_a_rebuild_hands_the_ids_it_removed_to_the_no_signal_fill(monkeypatch):
+    """A drive made for a stretch out of coverage is not in the replay: the fill makes it again, and needs its old id."""
+    import history
+
+    given = []
+    monkeypatch.setattr(history, "fill_gaps", lambda conn, vin, since, **kw: given.append(kw.get("ids")) or [])
+    conn = Conn()
+    write_history(conn, VIN, "Alpha", "Tesla", "Model 3", 75.0, replay(T0 + 11 * H, T0 + 15 * H), "teslafi-live:" + VIN, "x", timezone.utc, rolling=True)
+    gap = {"id": 900, "vin": VIN, "start_date": T0 + 14 * H, "destination_date": T0 + 14.5 * H}
+    conn.rows("trips").append(gap)
+    write_history(conn, VIN, "Alpha", "Tesla", "Model 3", 75.0, replay(T0 + 12 * H, T0 + 15 * H), "teslafi-live:" + VIN, "x", timezone.utc, rolling=True)
+    assert given[-1][T0 + 14 * H] == 900

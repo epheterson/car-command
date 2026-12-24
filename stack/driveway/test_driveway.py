@@ -111,6 +111,13 @@ class Fake:
         return frame
 
 
+def settled(w):
+    """A watch keeps its frames after it answers: wait until it has."""
+    while w.running is not None:
+        threading.Event().wait(0.01)
+    return w
+
+
 def test_a_watch_answers_with_the_arriving_car_and_says_why_when_it_saw_none():
     w = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: iter([(0.0, [PARKED]), (1.2, [PARKED, box(600)]), (1.4, [PARKED, box(550)])]))
     got = w.run(10, store=False)
@@ -173,6 +180,7 @@ def test_kept_frames_say_which_car_the_watch_was_for(tmp_path, monkeypatch):
     monkeypatch.setattr(driveway, "jpeg", lambda frame: b"jpg")
     w = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: iter([(0.0, [PARKED]), (1.2, [PARKED, box(600)]), (1.4, [PARKED, box(550)])]))
     got = w.run(10, car="Bravo")
+    settled(w)
     assert got["seen"] and (tmp_path / got["kept"] / "car.txt").read_text() == "Bravo"
 
 
@@ -317,7 +325,9 @@ def test_a_car_coming_in_keeps_its_way_down_the_street_and_one_leaving_does_not(
     monkeypatch.setattr(driveway, "DATA", tmp_path)
     monkeypatch.setattr(driveway, "jpeg", lambda frame: b"jpg")
     feed = [(0.0, [PARKED])] + [(0.25 * i, [PARKED]) for i in range(1, 9)] + [(2.2, [PARKED, box(600)]), (2.4, [PARKED, box(550)])]
-    got = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: iter(feed)).run(10, car="Bravo")
+    w = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: iter(feed))
+    got = w.run(10, car="Bravo")
+    settled(w)
     street = sorted(p.name for p in (tmp_path / got["kept"] / "street").iterdir())
     assert got["seen"] and street == ["0000.4.jpg", "0000.9.jpg", "0001.4.jpg", "0001.9.jpg", "0002.4.jpg"]
 
@@ -326,7 +336,9 @@ def test_a_watch_that_sees_nothing_keeps_its_frames_with_no_box(tmp_path, monkey
     monkeypatch.setattr(driveway, "DATA", tmp_path)
     monkeypatch.setattr(driveway, "jpeg", lambda frame: b"jpg")
     feed = [(0.0, [PARKED]), (0.6, [PARKED]), (1.2, [PARKED])]
-    got = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: iter(feed)).run(10, car="Bravo")
+    w = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: iter(feed))
+    got = w.run(10, car="Bravo")
+    settled(w)
     (kept,) = list(tmp_path.iterdir())
     assert not got["seen"] and (kept / "box.json").read_text() == "null" and (kept / "car.txt").read_text() == "Bravo"
     assert len(list((kept / "street").iterdir())) == 3 and len(list(kept.glob("*.jpg"))) == 3
@@ -352,3 +364,252 @@ def test_random_frames_are_taken_only_with_no_watch_running(tmp_path, monkeypatc
     assert len(run(2)) == 2 and len(list((tmp_path / "random").iterdir())) >= 1
     monkeypatch.setattr(driveway.WATCH, "running", {"leaving": False})
     assert run(2) == []
+
+
+def street(stop, cars=lambda i: [PARKED]):
+    """A camera that keeps sending until the watch stops it: a car turning in from the third frame."""
+    i = 0
+    while not stop.is_set() and i < 20000:
+        yield i * 0.2, cars(i)
+        i += 1
+        threading.Event().wait(0.005)
+
+
+def test_a_sample_looks_for_nothing_and_keeps_the_street_under_sample(tmp_path, monkeypatch):
+    monkeypatch.setattr(driveway, "DATA", tmp_path)
+    monkeypatch.setattr(driveway, "jpeg", lambda frame: b"jpg")
+    arriving = lambda i: [PARKED] + ([box(600 - 10 * i)] if i > 2 else [])  # noqa: E731
+    w = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: street(stop, arriving))
+    got = w.run(0.5, car="sample", sample=True)
+    settled(w)
+    assert not got["seen"] and got["why"] == "timed out"
+    (kept,) = tmp_path.iterdir()
+    assert (kept / "car.txt").read_text() == "sample" and (kept / "box.json").read_text() == "null" and list((kept / "street").iterdir())
+
+
+def test_a_real_watch_stops_a_sample_which_keeps_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(driveway, "DATA", tmp_path)
+    monkeypatch.setattr(driveway, "jpeg", lambda frame: b"jpg")
+    w = driveway.Watch(detector_factory=Fake, frame_source=street)
+    sampling = threading.Thread(target=lambda: w.run(60, car="sample", sample=True))
+    sampling.start()
+    while w.running is None:
+        threading.Event().wait(0.01)
+    assert w.run(60, car="sample", sample=True)["why"] == "busy"  # a second sample never queues
+    w.frame_source = lambda stop: iter([(0.0, [PARKED]), (1.2, [PARKED, box(600)]), (1.4, [PARKED, box(550)])])
+    got = w.run(10, car="Bravo")
+    settled(w)
+    sampling.join(5)
+    assert not sampling.is_alive()
+    assert got["seen"] and [p.name for p in tmp_path.iterdir()] == [got["kept"]] and (tmp_path / got["kept"] / "car.txt").read_text() == "Bravo"
+
+
+def test_a_sample_gives_way_to_a_watch_already_running():
+    gate = threading.Event()
+
+    def frames(stop):
+        gate.wait(2)
+        yield 0.0, [PARKED]
+
+    w = driveway.Watch(detector_factory=Fake, frame_source=frames)
+    t = threading.Thread(target=lambda: w.run(10, store=False))
+    t.start()
+    while w.running is None:
+        threading.Event().wait(0.01)
+    assert w.run(60, car="sample", sample=True)["why"] == "busy"
+    gate.set()
+    t.join(5)
+
+
+def test_samples_are_off_unless_asked_for_and_run_only_when_the_camera_is_free(monkeypatch):
+    asked = []
+
+    class Busy:
+        running = {"sample": False}
+
+        def run(self, *a, **k):
+            asked.append(k)
+
+    class Free(Busy):
+        running = None
+
+    stop = threading.Event()
+    monkeypatch.setattr(driveway, "SAMPLES_PER_DAY", 0.0)
+    driveway.sample_watches(stop, Free(), wait=lambda a, b: 0)
+    assert asked == []
+    monkeypatch.setattr(driveway, "SAMPLES_PER_DAY", 4.0)
+    waits = iter([0, 0, 1])
+    stop_after = lambda a, b: (stop.set() if next(waits) else 0) or 0  # noqa: E731
+    driveway.sample_watches(stop, Busy(), wait=stop_after)
+    assert asked == []
+    stop.clear()
+    waits = iter([0, 1])
+    driveway.sample_watches(stop, Free(), wait=stop_after)
+    assert asked == [{"car": "sample", "sample": True}]
+
+
+def test_a_sight_is_measured_and_cut_from_the_full_frame():
+    import numpy as np
+
+    full = np.zeros((driveway.H * driveway.HI, driveway.W * driveway.HI, 3), np.uint8)
+    sight, crop = driveway.look(None, full, [100, 100, 160, 140])
+    assert sight["px"] == 120 and not sight["edge"] and crop.size[0] == 138
+    assert driveway.look(None, full, [0, 100, 100, 160])[0]["edge"]  # cut off by the frame's edge
+
+
+def test_the_street_kept_at_full_size_is_the_band_around_it():
+    street = driveway.zone("0.2,0.1 0.49,0.08 0.49,0.2 0.2,0.21")
+    assert driveway.band(street) == [0, 0, 662, 167] and driveway.band(None) is None
+
+
+def test_the_answer_goes_at_once_and_the_car_is_followed_after_it_for_the_record(tmp_path, monkeypatch):
+    import json
+
+    import numpy as np
+
+    monkeypatch.setattr(driveway, "DATA", tmp_path)
+    monkeypatch.setattr(driveway, "jpeg", lambda frame: b"jpg")
+    monkeypatch.setenv("DRIVEWAY_ZONE", "0,0.5 1,0.5 1,1 0,1")
+    monkeypatch.setenv("DRIVEWAY_STREET", "0.2,0.1 0.49,0.08 0.49,0.2 0.2,0.21")
+    full = np.zeros((driveway.H * driveway.HI, driveway.W * driveway.HI, 3), np.uint8)
+    go = threading.Event()
+
+    def camera(stop):
+        yield 0.0, [PARKED], full
+        yield 1.2, [PARKED, box(600, y=320, w=90, h=60)], full
+        yield 1.4, [PARKED, box(550, y=320, w=90, h=60)], full  # the answer: 180 px wide at full size
+        go.wait(5)  # the camera holds until the answer is out
+        yield 1.8, [PARKED, box(520, y=330, w=120, h=80)], full
+        yield 2.4, [PARKED, box(480, y=340, w=160, h=100), box(50, y=360)], full
+        yield 3.2, [PARKED, box(400, y=350, w=200, h=120)], full
+        yield 16.6, [PARKED, box(380, y=360, w=210, h=125)], full  # past FOLLOW_S: the follow is over
+
+    w = driveway.Watch(detector_factory=Fake, frame_source=camera)
+    got = w.run(10, car="Bravo")
+    assert got["seen"] and w.running is not None  # answered while the camera still held
+    go.set()
+    settled(w)
+    kept = tmp_path / got["kept"]
+    rec = json.loads((kept / "match.json").read_text())
+    assert [s["s"] for s in rec["sights"]] == [0.0, 0.4, 1.0, 1.8] and [s["px"] for s in rec["sights"]] == [180, 240, 320, 400]
+    assert sorted(p.name for p in (kept / "after").glob("*.jpg")) == ["0.00.jpg", "0.40.jpg", "1.00.jpg", "1.80.jpg"]
+    assert sorted(p.name for p in (kept / "after" / "frames").iterdir()) == ["00.00.jpg", "01.00.jpg", "01.80.jpg"]  # whole frames, every half second
+    assert json.loads((kept / "street" / "hi" / "band.json").read_text()) == {"band": [0, 0, 662, 167], "scale": 2}
+    assert len(list((kept / "street" / "hi").glob("*.jpg"))) == len(list((kept / "street").glob("*.jpg")))
+
+
+def test_a_watch_asked_for_while_the_last_follows_its_car_waits_and_never_gets_its_answer():
+    go = threading.Event()
+
+    def first(stop):
+        yield 0.0, [PARKED]
+        yield 1.2, [PARKED, box(600)]
+        yield 1.4, [PARKED, box(550)]
+        go.wait(5)
+
+    w = driveway.Watch(detector_factory=Fake, frame_source=first)
+    assert w.run(10, store=False, car="Bravo")["seen"]
+    w.frame_source = lambda stop: iter([(0.0, [PARKED]), (1.2, [PARKED])])
+    second = []
+    asking = threading.Thread(target=lambda: second.append(w.run(10, store=False, car="Charlie")))
+    asking.start()
+    threading.Event().wait(0.1)
+    assert not second  # waits on the first watch's follow
+    go.set()
+    asking.join(5)
+    assert second and not second[0]["seen"] and second[0]["why"] == "stream ended"
+
+
+def test_a_car_answered_on_the_street_is_followed_through_the_turn_in_for_the_record(tmp_path, monkeypatch):
+    import json
+
+    import numpy as np
+
+    monkeypatch.setattr(driveway, "DATA", tmp_path)
+    monkeypatch.setattr(driveway, "jpeg", lambda frame: b"jpg")
+    monkeypatch.setenv("DRIVEWAY_ZONE", DRIVE_Q)
+    monkeypatch.setenv("DRIVEWAY_STREET", STREET_L)
+    grey = np.full((driveway.H * driveway.HI, driveway.W * driveway.HI, 3), 90, np.uint8)  # infrared: no colour
+
+    def camera(car_after):
+        def feed(stop):
+            now = time.time()  # the street counts from when the watch starts
+            yield now, [], grey
+            yield now + 1.2, [box(0, y=40, w=100, h=60)], grey
+            yield now + 1.4, [box(30, y=60, w=100, h=60)], grey  # the answer, on the street
+            yield now + 2.0, [box(90, y=100, w=140, h=80)], grey
+            yield now + 3.0, [box(200, y=150, w=170, h=100)], grey
+            yield now + 4.0, [box(320, y=190, w=190, h=110)], grey  # wheels at (415, 300): not yet in
+            yield now + 5.4, [car_after], grey
+            yield now + 30.0, [car_after], grey
+
+        return feed
+
+    w = driveway.Watch(detector_factory=Fake, frame_source=camera(box(400, y=200, w=200, h=120)))  # the same car, wheels in at (500, 320)
+    got = settled_run(w)
+    rec = json.loads((tmp_path / got["kept"] / "match.json").read_text())
+    assert got["on"] == "street" and rec["on"] == "street" and rec["ir"] is True
+    assert rec["driveway_s"] == 4.0 and rec["same"] is True and [s["s"] for s in rec["sights"]] == [0.0, 0.6, 1.6, 2.6, 4.0]  # every sight, the turn-in too
+
+    w = driveway.Watch(detector_factory=Fake, frame_source=camera(box(700, y=400, w=150, h=100)))  # another car, in from the side
+    rec = json.loads((tmp_path / settled_run(w)["kept"] / "match.json").read_text())
+    assert rec["driveway_s"] == 4.0 and rec["same"] is False
+
+    w = driveway.Watch(detector_factory=Fake, frame_source=camera(box(0, y=40, w=100, h=60)))  # never turned in
+    rec = json.loads((tmp_path / settled_run(w)["kept"] / "match.json").read_text())
+    assert rec["driveway_s"] is None and rec["same"] is None
+
+
+def settled_run(w):
+    got = w.run(10, car="Bravo")
+    settled(w)
+    return got
+
+
+def test_a_car_answered_in_the_driveway_waits_for_nothing_and_colour_is_not_infrared(tmp_path, monkeypatch):
+    import json
+
+    import numpy as np
+
+    monkeypatch.setattr(driveway, "DATA", tmp_path)
+    monkeypatch.setattr(driveway, "jpeg", lambda frame: b"jpg")
+    monkeypatch.setenv("DRIVEWAY_ZONE", "0,0.5 1,0.5 1,1 0,1")
+    colour = np.zeros((driveway.H * driveway.HI, driveway.W * driveway.HI, 3), np.uint8)
+    colour[..., 0] = 200
+    w = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: iter([(0.0, [PARKED], colour), (1.2, [PARKED, box(600, y=320)], colour), (1.4, [PARKED, box(550, y=320)], colour)]))
+    rec = json.loads((tmp_path / settled_run(w)["kept"] / "match.json").read_text())
+    assert rec["on"] == "driveway" and rec["ir"] is False and "driveway_s" not in rec
+    assert driveway.infrared(None, [0, 0, 1, 1]) is None
+
+
+def test_the_kind_score_is_the_first_classs_share_and_no_model_is_no_score(tmp_path, monkeypatch):
+    import numpy as np
+
+    monkeypatch.setattr(driveway, "DATA", tmp_path)
+    k = driveway.Kind()
+    k.load()  # no model in DATA/match: nothing loaded, no score
+    frame = np.zeros((200, 200, 3), np.uint8)
+    assert k.model is None and k.score(frame, [50, 50, 150, 150]) is None
+    session = type("S", (), {"run": lambda self, out, feed: [np.array([[3.0, 4.0]], np.float32)]})()
+    text = np.array([[0.6, 0.8], [0.8, -0.6]], np.float32)  # the image feature lines up with the first class
+    k.model = (session, "image", text, 10.0, 8, np.zeros(3, np.float32), np.ones(3, np.float32))
+    share = k.score(frame, [50, 50, 150, 150])
+    assert abs(share - 1 / (1 + np.exp(-10.0 * (1.0 - 0.0)))) < 1e-6
+    k.drop()
+    assert k.model is None and not k.wanted
+
+
+def test_a_leaving_watch_asked_for_the_kind_answers_with_it_and_drops_the_model_after(monkeypatch):
+    monkeypatch.setenv("DRIVEWAY_ZONE", DRIVE)
+    loads, drops = [], []
+    monkeypatch.setattr(driveway.KIND, "load", lambda: loads.append(1))
+    monkeypatch.setattr(driveway.KIND, "drop", lambda: drops.append(1))
+    monkeypatch.setattr(driveway.KIND, "score", lambda frame, box: 0.9731)
+    frames = [(0.0, [PARKED])] + [(1.2 + i * 0.2, [PARKED, b]) for i, b in enumerate([out(y) for y in range(540, 119, -40)])]
+    w = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: iter(frames))
+    got = w.run(10, store=False, leaving=True, kind=True)
+    assert got["seen"] and got["kind"] == 0.973
+    settled(w)
+    assert loads and drops
+    got = driveway.Watch(detector_factory=Fake, frame_source=lambda stop: iter(frames)).run(10, store=False, leaving=True)
+    assert "kind" not in got  # not asked: not scored

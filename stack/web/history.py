@@ -461,7 +461,8 @@ def write_history(conn, vin: str, name: str, manufacturer: str, model: str | Non
     )
     counts["cc_software"] = copy_rows(conn, "cc_software", ("vin", "version", "seen_at", "import_id"), ((vin, v, x, import_id) for x, _y, v in real_software_changes(conn, vin, out["software"])))
     counts["drive_edits"] = driveedits.reapply(conn, vin)
-    counts["no_signal"] = len(fill_gaps(conn, vin, datetime.now(timezone.utc) - nosignal.RECENT, auto=True))  # the recent past only: older gaps are filled by hand (make fill-gaps)
+    # the recent past only: older gaps are filled by hand (make fill-gaps)
+    counts["no_signal"] = len(fill_gaps(conn, vin, datetime.now(timezone.utc) - nosignal.RECENT, auto=True, ids=kept["trips"]))
     conn.execute("INSERT INTO cc_imports (id, vin, filename, rows, first_at, last_at) VALUES (%s, %s, %s, %s, %s, %s)", (import_id, vin, filename, out["rows"], first_at, b))
     conn.commit()
     return counts
@@ -597,11 +598,12 @@ def _late_start(conn, vin: str, g: dict) -> bool:
     return True
 
 
-def fill_gaps(conn, vin: str, since: datetime, dry_run: bool = False, auto: bool = False) -> list[dict]:
+def fill_gaps(conn, vin: str, since: datetime, dry_run: bool = False, auto: bool = False, ids: dict | None = None) -> list[dict]:
     """Add the drives a car made out of coverage (nosignal.plan) to its trips, each marked in cc_gap_drives, for
     stretches that end at or after `since`. Returns the drives added (or, dry, that would be). Never over a trip:
     a stretch any trip overlaps is skipped, and a rerun finds nothing, the filled pair having no step left. A
-    dry run reads only."""
+    dry run reads only. `ids` (start -> id) is what a rewrite just removed: a drive made again takes its id back,
+    which its tag and hide are kept under."""
     if not dry_run and not (_t(conn.execute("SELECT to_regclass(%s)", ("cc_gap_drives",)).fetchone()) or (None,))[0]:
         return []  # the site's startup makes it; a run before that waits
     lo = since - timedelta(days=1)  # the drive before the first stretch is the stretch's start
@@ -651,11 +653,16 @@ def fill_gaps(conn, vin: str, since: datetime, dry_run: bool = False, auto: bool
             continue
         if conn.execute("SELECT 1 FROM trips WHERE vin = %s AND start_date < %s AND COALESCE(destination_date, 'infinity') > %s LIMIT 1", (vin, g["end"], g["start"])).fetchone():
             continue
+        was = (ids or {}).get(g["start"])
+        if was is not None and conn.execute("SELECT 1 FROM trips WHERE id = %s", (was,)).fetchone():
+            was = None
         row = conn.execute(
-            "INSERT INTO trips (vin, start_date, destination_date, start_odometer, destination_odometer, start_position_latitude, start_position_longitude,"
-            " destination_position_latitude, destination_position_longitude) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
-            (vin, g["start"], g["end"], g["start_odometer"], g["destination_odometer"], g["start_lat"], g["start_lon"], g["end_lat"], g["end_lon"]),
+            f"INSERT INTO trips ({'id, ' if was is not None else ''}vin, start_date, destination_date, start_odometer, destination_odometer, start_position_latitude, start_position_longitude,"
+            f" destination_position_latitude, destination_position_longitude) VALUES ({'%s, ' if was is not None else ''}%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (*(() if was is None else (was,)), vin, g["start"], g["end"], g["start_odometer"], g["destination_odometer"], g["start_lat"], g["start_lon"], g["end_lat"], g["end_lon"]),
         ).fetchone()
+        if was is not None:
+            driveedits.forget(conn, vin, [was], [g["start"]])  # worked out on the drive as it was
         conn.execute("INSERT INTO cc_gap_drives (trip_id, vin, note, window_only) VALUES (%s, %s, %s, %s)", (_t(row)[0], vin, g.get("note"), bool(g.get("window"))))
         if g["kwh"]:
             conn.execute("INSERT INTO cc_trip_extras (vin, start_date, kwh) VALUES (%s, %s, %s) ON CONFLICT (vin, start_date) DO UPDATE SET kwh = EXCLUDED.kwh", (vin, g["start"], g["kwh"]))

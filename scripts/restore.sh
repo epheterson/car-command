@@ -3,9 +3,8 @@
 #
 # Usage: scripts/restore.sh FILE [--force]
 #
-# The site is stopped for the duration. Restoring under a running site means the recorder
-# writing rows into a half-restored schema, which is a worse problem than a minute of
-# downtime.
+# The site and the connector are stopped for the duration: either one writing into a
+# half-restored schema is a worse problem than a minute of downtime.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -90,18 +89,31 @@ EOF
     exit 1
 fi
 
-echo "restore: stopping the site"
-docker compose -f "$compose" stop web >/dev/null 2>&1 || true
+# Everything that writes stops, not only the site: the connector logging into a table being
+# dropped loses readings or blocks the restore. Whatever was running starts again however this
+# ends; the connector's start also gives its database role its rights back, which a restore
+# (tables dropped and made again) takes away.
+running=$(docker compose -f "$compose" ps --status running --services 2>/dev/null | grep -xE 'web|cc' | tr '\n' ' ' || true)
+start_again() {
+    [[ -n ${running// /} ]] || return 0
+    echo "restore: starting $running"
+    # shellcheck disable=SC2086
+    docker compose -f "$compose" start $running >/dev/null || echo "restore: could not start $running; run: docker compose up -d" >&2
+}
+trap start_again EXIT
+if [[ -n ${running// /} ]]; then
+    echo "restore: stopping $running"
+    # shellcheck disable=SC2086
+    docker compose -f "$compose" stop $running >/dev/null
+fi
 
-# --clean --if-exists drops each object before recreating it, so a restore over a
-# populated database replaces rather than collides. Errors are not ignored: a restore
-# that half worked is the worst outcome, and the operator needs to know.
+# --clean --if-exists drops each object before recreating it, so a restore over a populated
+# database replaces rather than collides. One transaction: if any of it fails, all of it is
+# undone and the database is as it was.
 echo "restore: restoring, this replaces the current contents"
 docker compose -f "$compose" exec -T db pg_restore -U "$db_user" -d "$db_name" \
-    --clean --if-exists --no-owner --no-privileges --exit-on-error <"$file"
-
-echo "restore: starting the site"
-docker compose -f "$compose" up -d web >/dev/null
+    --clean --if-exists --no-owner --no-privileges --single-transaction <"$file" \
+    || die "nothing was changed: the restore failed and was undone"
 
 after=$(docker compose -f "$compose" exec -T db psql -U "$db_user" -d "$db_name" -At \
     -c "SELECT COALESCE((SELECT COUNT(*) FROM trips), 0) + COALESCE((SELECT COUNT(*) FROM charging_sessions), 0)" 2>/dev/null || echo 0)

@@ -28,10 +28,11 @@ Measured on an M4 Mac mini with four regions (Northern and Southern California, 
 |---|---|
 | Build time | about 10 minutes |
 | Disk, built | 5.0 GB |
+| RAM while building | about 2.5 GB, on top of answering; the container stops at 4 GB (`MAPS_MEMORY` in `.env`) |
 | RAM while answering | about 0.9 GB |
 | Free disk to build | about three times the downloads, plus 1 GB (a build won't start without it) |
 
-A Pi 5 with an SSD is a sensible floor; a Pi 4 with 4 GB suits one state-sized region. More regions need more disk, not more RAM, since one build runs at a time.
+A Pi 5 with an SSD is a sensible floor; a Pi 4 with 4 GB suits one state-sized region. More regions need more disk and little more RAM, since one build runs at a time and works from disk.
 
 ## The two public switches
 

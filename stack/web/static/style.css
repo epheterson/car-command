@@ -146,7 +146,8 @@ label.btn.rm:has(input:focus-visible) { outline:2px solid var(--link); outline-o
 .field.wide { width:100%; }
 .field:focus-visible, .num:focus-within, .sel:focus-visible { outline:2px solid var(--link); outline-offset:-1px; border-color:transparent; }
 .num { --w:5ch; display:inline-flex; align-items:center; gap:2px; height:var(--h-ctl); padding:0 var(--s3); border:1px solid var(--rule); border-radius:var(--r-ctl); background:var(--field); color:var(--muted); font-size:var(--t-body); cursor:text; }
-.num.w4 { --w:4ch; } .num.w6 { --w:6ch; }
+.num.w4 { --w:4ch; } .num.w6 { --w:6ch; } .num.w7 { --w:8ch; }
+.num:has(input[placeholder="add price"]:placeholder-shown) { border:1px dashed var(--muted); }  /* not set: an empty box to fill, not a price */
 .num input { width:calc(var(--w) + 1ch); min-width:0; padding:0; border:0; border-radius:0; background:transparent; color:var(--ink); font-size:var(--t-body); text-align:right; -moz-appearance:textfield; appearance:textfield; outline:none; }
 .num input::-webkit-inner-spin-button, .num input::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
 .field::placeholder { color:var(--faint); }
@@ -302,6 +303,10 @@ td .small { max-width:34em; overflow:hidden; text-overflow:ellipsis; white-space
 .maps2 figure { margin:0; display:grid; gap:6px; min-width:0; } .maps2 figcaption { font-size:var(--t-meta); color:var(--muted); }
 .maps2 .map { height:260px; }
 @media (max-width:560px) { .maps2 { grid-template-columns:1fr; } .maps2 .map { height:200px; } }  /* a phone stacks the two maps, each full width */
+.maps-line { display:none; margin:0; font-size:var(--t-meta); color:var(--muted); }
+@media (max-width:560px) { .nobase .maps-line { display:block; } .nobase .maps2, #maps-offer ~ .nobase .maps-line { display:none; } }  /* two blank boxes would push Recent drives off the screen; the offer above already says it */
+.ft-line { display:flex; flex-wrap:wrap; gap:4px var(--s3); margin:8px 0 0; font-size:var(--t-meta); color:var(--muted); font-variant-numeric:tabular-nums; }
+.ft-line a { color:inherit; }
 .map.tall { height:70vh; min-height:420px; }
 
 /* Car chart colours: identity.PALETTE, which a test holds these to. Never the blue of driving or the green of charging. */
@@ -654,11 +659,7 @@ details[open] > .sheet.up { transform-origin:bottom right; }
   .carsheet summary { display:inline-flex; align-items:center; gap:8px; padding:6px 12px; border-radius:99px; background:var(--panel); border:1px solid var(--rule); color:var(--ink); font-weight:500; font-size:var(--t-body); }
   .carsheet summary::after { content:""; width:6px; height:6px; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:translateY(-2px) rotate(45deg); opacity:.7; margin-left:2px; }
   .carsheet .sheet { position:absolute; top:calc(100% + 8px); left:0; z-index:30; }
-  .subpages { display:flex; gap:var(--s2); overflow-x:auto; padding:var(--s3) var(--s4) 0; scrollbar-width:none; }
-  .subpages::-webkit-scrollbar { display:none; }
-  .subpages.more-r { -webkit-mask-image:linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image:linear-gradient(to right, #000 calc(100% - 40px), transparent); }
-  .subpages.more-l { -webkit-mask-image:linear-gradient(to left, #000 calc(100% - 40px), transparent); mask-image:linear-gradient(to left, #000 calc(100% - 40px), transparent); }
-  .subpages.more-l.more-r { -webkit-mask-image:linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image:linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
+  .subpages { display:flex; flex-wrap:wrap; gap:var(--s2); padding:var(--s3) var(--s4) 0; }  /* every page is on screen: six pills take two rows */
   .subpages a { flex:none; padding:var(--s2) var(--s4); border-radius:99px; font-size:var(--t-meta); font-weight:500; color:var(--ink); text-decoration:none; background:var(--soft); }
   .subpages a[aria-current] { background:var(--ink); color:var(--bg); font-weight:600; }
   .tabbar { display:flex; justify-content:space-around; position:fixed; left:0; right:0; bottom:0; z-index:20; padding:6px calc(6px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(6px + env(safe-area-inset-left, 0px)); view-transition-name:tabbar; }
@@ -704,7 +705,6 @@ details[open] > .sheet.up { transform-origin:bottom right; }
 .pill { font-size:12px; padding:2px 9px; border-radius:99px; background:var(--soft); white-space:nowrap; font-variant-numeric:tabular-nums; }
 .pill.drv { background:color-mix(in srgb, var(--driving) 13%, transparent); }
 .pill.chg { background:color-mix(in srgb, var(--charging) 15%, transparent); }
-.pill.none { color:var(--muted); background:none; box-shadow:inset 0 0 0 1px var(--rule); }
 .gauge { position:relative; height:8px; border-radius:4px; background:var(--soft); }
 .gauge i { position:absolute; left:0; top:0; bottom:0; border-radius:4px; background:var(--gold); }
 .gauge b { position:absolute; top:-3px; bottom:-3px; width:2px; margin-left:-1px; background:var(--ink); opacity:.45; border-radius:1px; }
@@ -832,10 +832,9 @@ details[open] > .sheet.up { transform-origin:bottom right; }
 .mbars .mb.c0 { fill:var(--c0); } .mbars .mb.c1 { fill:var(--c1); } .mbars .mb.c2 { fill:var(--c2); } .mbars .mb.c3 { fill:var(--c3); } .mbars .mb.c4 { fill:var(--c4); } .mbars .mb.c5 { fill:var(--c5); } .mbars .mb.c6 { fill:var(--c6); } .mbars .mb.c7 { fill:var(--c7); } .mbars .mb.c8 { fill:var(--c8); } .mbars .mb.c9 { fill:var(--c9); }
 .mbars figcaption { display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12px; margin-top:6px; } .mbars figcaption i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:-1px; }
 .mbars figcaption i.c0 { background:var(--c0); } .mbars figcaption i.c1 { background:var(--c1); } .mbars figcaption i.c2 { background:var(--c2); } .mbars figcaption i.c3 { background:var(--c3); } .mbars figcaption i.c4 { background:var(--c4); } .mbars figcaption i.c5 { background:var(--c5); } .mbars figcaption i.c6 { background:var(--c6); } .mbars figcaption i.c7 { background:var(--c7); } .mbars figcaption i.c8 { background:var(--c8); } .mbars figcaption i.c9 { background:var(--c9); }
-/* Stats: the month beside the last and the average, with a bar centred on no change */
-table.cmp { display:table; width:100%; } table.cmp th:last-child, table.cmp td.chg { width:34%; } table.cmp td.chg { position:relative; } table.cmp .cbar { position:absolute; top:30%; height:40%; border-radius:3px; } table.cmp .cbar.up { background:color-mix(in srgb, var(--ink) 40%, transparent); } table.cmp .cbar.down { background:color-mix(in srgb, var(--muted) 30%, transparent); } table.cmp td.chg b { position:relative; font-weight:600; }  /* fills its width, unlike the scrolling tables; no colour says good or bad: more miles is neither */
+table.cmp { display:table; width:100%; }  /* fills its width, unlike the scrolling tables */
+table.cmp th:last-child { width:34%; }
 .tiles .tile .d .up { color:var(--ink); } .tiles .tile .d .down { color:var(--muted); } h2.then { margin-top:18px; }
-table.cmp td.chg::after { content:""; position:absolute; left:50%; top:22%; bottom:22%; width:1px; background:var(--rule); }  /* no change */
 .mbars.phone { display:none; } @media (max-width: 600px) { .mbars.phone { display:block; } .mbars:not(.phone) { display:none; } }  /* a phone gets the narrow drawing, so its text stays readable */
 table.cmp td { white-space:nowrap; }
 .tile .v.small-v { font-size:18px; line-height:1.3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }  /* a name in a tile, not a figure */
@@ -915,7 +914,7 @@ table.pairs td { padding:4px 0; } table.pairs code { word-break:break-all; }
 .ovx { overflow-x:auto; max-width:100%; } .ovx > table { margin:0; }
 /* The month comparison fits a phone: short headings, and the vs-average column is the tiles' job there. */
 table.cmp .sm { display:none; }
-@media (max-width: 600px) { table.cmp .lg { display:none; } table.cmp .sm { display:inline; } table.cmp th:last-child, table.cmp td.chg { display:none; } table.cmp th { white-space:normal; } table.cmp th, table.cmp td { padding:8px 6px; } table.cmp th:first-child, table.cmp td:first-child { padding-left:10px; } table.cmp td:first-child { white-space:normal; } }
+@media (max-width: 600px) { table.cmp .lg { display:none; } table.cmp .sm { display:inline; } table.cmp th:last-child { display:none; } table.cmp th { white-space:normal; } table.cmp th, table.cmp td { padding:8px 6px; } table.cmp th:first-child, table.cmp td:first-child { padding-left:10px; } table.cmp td:first-child { white-space:normal; } }
 form.stack { display:grid; gap:12px; } form.stack > p { margin:0; } form.stack > .row { display:flex; gap:16px; align-items:end; flex-wrap:wrap; }
 label.check + p.muted.small, .row:has(> label.check) + p.muted.small { margin-top:4px; padding-left:28px; }  /* a switch's note sits under its words, not its box */
 .ovx td { white-space:nowrap; }  /* a scrolling table keeps each value on one line; "Sep 28, 2026" never stacks into three */
@@ -1060,18 +1059,6 @@ h2 details.info > .tip { right:auto; left:-6px; }
 .tile { position:relative; } .tile > details.info { position:absolute; top:9px; right:10px; margin:0; } .tile:has(> details.info) .l { padding-right:20px; }
 @media (max-width: 600px) { details.info > .tip, h2 details.info > .tip { position:fixed; left:16px; right:16px; top:auto; width:auto; bottom:calc(84px + env(safe-area-inset-bottom, 0px)); } }
 
-/* Stats: vs-average bars grow out of the middle of a track scaled to the column; past ±100 %
-   a bar stops at the end with a cap, and the value beside it says how far. */
-table.cmp td.chg::after { content:none; }
-table.cmp .vs { display:flex; align-items:center; gap:10px; }
-table.cmp .vs .trk { position:relative; flex:1; min-width:40px; height:10px; }
-table.cmp .vs .trk::before { content:""; position:absolute; left:50%; top:-4px; bottom:-4px; width:1px; background:var(--rule); }
-table.cmp .vs i { position:absolute; top:0; bottom:0; border-radius:3px; }
-table.cmp .vs i.up { left:50%; background:color-mix(in srgb, var(--ink) 45%, transparent); }
-table.cmp .vs i.down { right:50%; background:color-mix(in srgb, var(--muted) 35%, transparent); }
-table.cmp .vs i.cap::after { content:""; position:absolute; top:-3px; bottom:-3px; width:2px; border-radius:1px; background:var(--ink); }
-table.cmp .vs i.cap.up::after { right:0; } table.cmp .vs i.cap.down::after { left:0; }
-table.cmp .vs b { flex:none; min-width:5.5ch; text-align:right; font-variant-numeric:tabular-nums; }
 .tile .d.pace { color:var(--ink); }
 .mbars .mp { fill:color-mix(in srgb, var(--ink) 13%, transparent); } .mbars figcaption i.mp { background:color-mix(in srgb, var(--ink) 13%, transparent); }
 
@@ -1526,7 +1513,7 @@ html.cc-hidden .act-scene * { animation-play-state:paused; }
 .rec { background:var(--panel); border:1px solid var(--rule); border-radius:var(--r-card); overflow:hidden; min-width:0; display:grid; align-content:space-between; }
 .rec-h { display:flex; align-items:baseline; justify-content:space-between; gap:var(--s3); padding:var(--s3) var(--s4) 0; }
 .rec-l { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px var(--s2); font-size:var(--t-cap); letter-spacing:.08em; text-transform:uppercase; color:var(--muted); font-weight:600; min-width:0; }
-.rec-li { white-space:nowrap; } .rec-li b { color:var(--ink); letter-spacing:0; text-transform:none; } .rec-li b small { font-size:inherit; color:var(--muted); font-weight:400; margin-left:2px; }
+.rec-li { flex-basis:100%; white-space:nowrap; } .rec-li b { color:var(--ink); letter-spacing:0; text-transform:none; } .rec-li b small { font-size:inherit; color:var(--muted); font-weight:400; margin-left:2px; }
 .rec-n { margin-left:var(--s1); letter-spacing:0; text-transform:none; font-weight:400; }
 .rec-v { font-size:var(--t-fig); font-weight:500; line-height:1.1; white-space:nowrap; font-variant-numeric:tabular-nums; } .rec-v small { font-size:13px; font-weight:400; color:var(--muted); margin-left:3px; }
 .rec .row-b { border-bottom:0; padding-top:var(--s2); } .rec .row-t { width:auto; white-space:nowrap; }

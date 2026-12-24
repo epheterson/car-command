@@ -225,7 +225,7 @@ def test_alerts_are_grouped_switch_rows_with_one_save_bar(chans):
     assert 'name="summary_at" value="7:00 AM" placeholder="9:00 PM"' in html, "the stored 07:00, said in the 12-hour clock"
     switches = html.count('class="switch"')
     # a channel not set up yet offers its form, folded; one that is says where it comes from
-    assert html.count('class="set-row chan-setup"') == 5 - len(chans) and "@BotFather" not in html
+    assert html.count('class="set-row chan-setup"') == len(notify.CHANNELS) - len(chans) and "@BotFather" not in html
     assert ('action="/settings/alerts/channel/telegram/add"' in html) and ('/channel/discord/add"' in html) is ("discord" not in chans)
     assert html.count("from .env") == len(chans) and html.count('form="chan-test-') == len(chans) and 'form="chan-rm-' not in html, ".env's channels are tested but not removed here"
     assert ("needs a channel" in html) is (not chans), "reminders without a channel say they will not be sent"
@@ -669,3 +669,9 @@ def test_the_time_zone_is_a_searchable_select_of_cities_with_their_offsets_not_a
     assert re.search(r'<option value="America/Los_Angeles" selected>Los Angeles \(UTC\u2212[78]\)</option>', row)
     assert 'list="zones"' not in html and "<datalist" not in html.split('id="tz-find"')[0].split("Time zone")[-1], "no free typing of a zone"
     assert "timezone_was" not in html, "a chosen zone is saved as chosen"
+
+
+def test_the_untested_brands_sit_behind_one_closed_row():
+    html = _brands()
+    head = html[html.index('id="add-carconnectivity"') :]
+    assert head.startswith('id="add-carconnectivity">') and "Other brands (untested)" in head.split("</summary>")[0], "closed until asked for, and says so"

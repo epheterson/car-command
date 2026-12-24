@@ -36,7 +36,7 @@ GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("This site", ("look", "maps", "data")),
     ("Access", ("access",)),
 )
-CHANNEL_NAMES = {"discord": "Discord", "telegram": "Telegram", "email": "Email", "pushover": "Pushover", "webhook": "Webhook"}
+CHANNEL_NAMES = {"discord": "Discord", "telegram": "Telegram", "email": "Email", "pushover": "Pushover", "ntfy": "ntfy", "webhook": "Webhook"}
 
 
 def hidden_rows(st: dict, *, tesla: bool, commandable: bool, energy_on: bool = False) -> set[str]:
@@ -394,6 +394,8 @@ def commands_form(form, was: dict) -> dict:
             if VIN_FIELD.match(vin) and form.get(field) == "on":
                 start, end = hhmm(form.get(f"hold_from_{vin}")), hhmm(form.get(f"hold_until_{vin}"))
                 holds[vin] = {"from": start.strftime("%H:%M") if start else charge_hold.DEFAULTS["from"], "until": end.strftime("%H:%M") if end else "00:00"}
+                if form.get(f"hold_stop_{vin}") == "on":
+                    holds[vin]["stop_running"] = True
         out["charge_hold"] = holds
     if "fleet_shown" in form:
         out["fleet_budget_on"] = form.get("fleet_budget_on") == "on"

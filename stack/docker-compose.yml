@@ -220,6 +220,8 @@ services:
     image: ${COMPOSE_PROJECT_NAME:-carcommand}-maps
     container_name: ${COMPOSE_PROJECT_NAME:-carcommand}-maps
     restart: unless-stopped
+    # A build of four large regions peaks near 2.5 GB; past this the build stops, not the database.
+    mem_limit: ${MAPS_MEMORY:-4g}
     volumes:
       - carcommand_maps:/data
     networks: [carcommand]
@@ -237,6 +239,7 @@ services:
       - DRIVEWAY_ZONE=${DRIVEWAY_ZONE:-}
       - DRIVEWAY_STREET=${DRIVEWAY_STREET:-}
       - DRIVEWAY_KEEP_DAYS=${DRIVEWAY_KEEP_DAYS:-7}
+      - DRIVEWAY_SAMPLES=${DRIVEWAY_SAMPLES:-0}
     volumes:
       - carcommand_driveway:/data
     networks: [carcommand]
@@ -249,7 +252,7 @@ services:
   # passed straight through to the receiver, which does the cars' mutual TLS itself.
   tesla-net:
     profiles: ["tesla"]
-    image: tailscale/tailscale:v1.104.1@sha256:87c55d6be56ad85b3d8bceca5f87f73de288c609131460dd1be1874c250cc41d
+    image: tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c
     container_name: ${COMPOSE_PROJECT_NAME:-carcommand}-tesla-net
     hostname: carcommand-stream
     restart: unless-stopped
@@ -305,6 +308,9 @@ services:
     image: postgres:18@sha256:fc973eb97c9fd04bfa1840e0f510719a584ccb3be8debfe6a4144637a9dfe8cf
     container_name: ${COMPOSE_PROJECT_NAME:-carcommand}-db
     restart: always
+    # tini as PID 1, not Postgres: a health check cut off at its timeout is orphaned to PID 1, and
+    # Postgres takes an unknown child exiting non-zero for a crashed backend and resets every connection.
+    init: true
     environment:
       - POSTGRES_USER=${DB_USER}
       - POSTGRES_PASSWORD=${DB_PASSWORD}

@@ -55,6 +55,25 @@ def test_the_worker_keeps_the_live_reading_and_writes_each_finished_minute():
     assert w.fresh(clock[0]) and w.status["ok"]
 
 
+def test_a_minute_whose_write_failed_is_written_with_the_next():
+    clock, written, fail = [NOW], [], [True]
+
+    def write(rows):
+        if fail[0]:
+            raise OSError("db down")
+        written.extend(rows)
+
+    w = er.RelayWorker(url=lambda: "http://relay.test:8675", live=energy.Live(), write=write, now=lambda: clock[0])
+    w.step(answering)
+    clock[0] = NOW + timedelta(seconds=60)
+    w.step(answering)  # the first minute is flushed and the write fails
+    assert written == []
+    fail[0] = False
+    clock[0] = NOW + timedelta(seconds=120)
+    w.step(answering)
+    assert [r["at"] for r in written] == [NOW.replace(second=0), NOW.replace(second=0) + timedelta(minutes=1)]
+
+
 def test_a_quiet_relay_hands_the_live_reading_back_to_the_cloud():
     clock = [NOW]
     w, live, written = worker(clock)

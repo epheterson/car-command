@@ -175,7 +175,6 @@ def compare(months: dict[tuple, dict], focus: tuple, fraction: float, first: tup
                 # a baseline too thin for a percent: its own figure is shown instead
                 "thin_last": vs_last is None and _change(this, last) is not None,
                 "thin_avg": vs_avg is None and _change(this, avg) is not None,
-                "vbar": vbar(vs_avg),
             }
         )
     return out
@@ -187,17 +186,6 @@ def heads(focus: tuple, fraction: float, day: int | None) -> dict:
     if fraction < 1 and day:
         return {"this": span_label(focus, day), "last": span_label(prev, day), "avg": f"12-mo avg, {'day 1' if day == 1 else f'1–{day}'}", "partial": True}
     return {"this": MONTHS[focus[1] - 1], "last": MONTHS[prev[1] - 1], "avg": "12-mo avg", "partial": False}
-
-
-VBAR_CAP = 1.0  # ±100 % fills half the track; past it the bar stops at the end, capped
-
-
-def vbar(change: float | None) -> dict | None:
-    """A change drawn out from the middle of its track: `w` is the share of the half it
-    fills (0–100), `cap` marks one that ran past the scale and was stopped at the end."""
-    if change is None:
-        return None
-    return {"side": "up" if change > 0 else "down" if change < 0 else "flat", "w": round(min(abs(change), VBAR_CAP) / VBAR_CAP * 100, 1), "cap": abs(change) > VBAR_CAP}
 
 
 def bars(

@@ -233,6 +233,7 @@ def world(monkeypatch):
     monkeypatch.setitem(app.AUTH, "enabled", True)
     monkeypatch.setitem(app.AUTH, "secret", auth.new_secret())
     monkeypatch.setitem(app.AUTH, "password", auth.hash_password("a good long password", n=2**10))
+    monkeypatch.setattr(app, "stepped_up", lambda request: True)  # confirmed a moment ago, as the Allow page asks
     client = TestClient(app.app, follow_redirects=False)
     cookie = auth.new_session(app.AUTH["secret"])
     client.cookies.set(auth.SESSION_COOKIE, cookie)
@@ -1041,3 +1042,14 @@ def test_the_app_stream_carries_the_garage_door_and_hides_whether_a_car_is_home_
     text = c.get("/api/stream?vin=V1").text
     door = [json.loads(b.split("data: ", 1)[1]) for b in text.split("\n\n") if b.startswith("event: garage")]
     assert door == [{"state": "open", "open": True, "since": opened}]
+
+
+def test_allow_without_a_fresh_confirmation_goes_back_to_the_page_that_asks(world, monkeypatch):
+    app, client = world
+    monkeypatch.setattr(app, "stepped_up", lambda request: False)
+    r = allow(app, client)
+    back = r.headers["location"]
+    assert r.status_code == 303 and back.startswith("/connect?") and not app.fake.codes and not app.fake.apps
+    page = client.get(back)
+    assert 'data-cf-row' in page.text and "confirm.js" in page.text and 'name="csrf-token"' in page.text
+    assert allow(app, client, "cancel").headers["location"].startswith("example-app://done?error=access_denied")

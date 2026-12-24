@@ -70,7 +70,7 @@ def model_year(vin: str | None, seen: date | None = None) -> int | None:
 
 
 # ---- make and model ----------------------------------------------------------------------
-WMI_MAKE = {"5YJ": "Tesla", "7SA": "Tesla", "7G2": "Tesla", "LRW": "Tesla", "XP7": "Tesla", "SFZ": "Tesla", "50E": "Lucid"}
+WMI_MAKE = {"5YJ": "Tesla", "7SA": "Tesla", "7G2": "Tesla", "LRW": "Tesla", "XP7": "Tesla", "SFZ": "Tesla", "50E": "Lucid", "7UU": "Lucid"}
 TESLA_VIN_MODEL = {"S": "Model S", "3": "Model 3", "X": "Model X", "Y": "Model Y", "C": "Cybertruck"}
 # vehicle_config's car_type, and the stream's CarType with its prefix gone, lower-cased
 CAR_TYPES = {

@@ -100,7 +100,13 @@ class TeslaMatePoller:
 
     def tables_since(self, tm, car_id: int, since: datetime) -> dict[str, list[dict]]:
         since_naive = since.astimezone(timezone.utc).replace(tzinfo=None)  # TeslaMate's columns are timestamp without time zone, in UTC
-        return {name: [dict(r) for r in tm.execute(sql, (car_id, since_naive)).fetchall()] for name, sql in TABLES.items()}
+        tables = {name: [dict(r) for r in tm.execute(sql, (car_id, since_naive)).fetchall()] for name, sql in TABLES.items()}
+        # A state that began before the window would make the replay, and so the clear before
+        # it, start there, with none of the positions of the drives in between loaded.
+        for r in tables["states"]:
+            if r.get("start_date") is not None and r["start_date"] < since_naive:
+                r["start_date"] = since_naive
+        return tables
 
     def newest_position(self, tm, car_id: int) -> dict | None:
         r = tm.execute("SELECT date, latitude, longitude, odometer, battery_level, speed, drive_id FROM positions WHERE car_id = %s ORDER BY date DESC LIMIT 1", (car_id,)).fetchone()
@@ -155,6 +161,10 @@ class TeslaMatePoller:
             mine = conn.execute("SELECT last_at AS t FROM cc_imports WHERE id = %s", (import_id(vin),)).fetchone()
         return (other["t"] if other else None), (mine["t"] if mine else None)
 
+    def open_window(self, vin: str, start: datetime, floor: datetime | None) -> datetime:
+        with self.connect() as conn:
+            return history_writer.open_window(conn, vin, start, floor)
+
     def record_position(self, vin: str, p: dict, now: datetime) -> bool:
         """The newest TeslaMate position into cc_positions, once, so Now shows the car where it is."""
         at = p["date"] if p["date"].tzinfo else p["date"].replace(tzinfo=timezone.utc)
@@ -206,7 +216,7 @@ class TeslaMatePoller:
                 if last is None or (now - last).total_seconds() >= self.rebuild_every_s:
                     try:
                         floor, resume = self.floors(vin)
-                        tables = self.tables_since(tm, car["id"], window_start(now, floor, resume))
+                        tables = self.tables_since(tm, car["id"], self.open_window(vin, window_start(now, floor, resume), floor))
                         counts = self.rebuild(vin, car, tables, now, floor)
                         if counts:
                             LOG.info("teslamate rebuild %s: %s trips, %s charges, %s positions", vin, counts.get("trips"), counts.get("charging_sessions"), counts.get("cc_positions"))

@@ -264,3 +264,42 @@ def test_a_demo_made_overnight_ends_at_the_last_completed_hour_with_yesterdays_r
     assert max(stamps) <= "2026-11-03 02:00:00", "nothing past the last completed hour"
     assert max(stamps) >= "2026-11-03 01:00:00", "and the data reaches it"
     assert sum(s >= "2026-11-02 02:00:00" for s in stamps) > 100, "the last 24 hours are full"
+
+
+def test_the_demo_car_is_a_lucid_with_nothing_of_tesla_in_its_rows():
+    import demo
+    import identity
+    from teslafi_import import parse, replay
+
+    assert identity.make_of(demo.VIN, None) == "Lucid" and demo.PAINT in identity.PAINTS and identity.PAINTS[demo.PAINT][2] == "Lucid"
+    rows = demo.generate(days=30, seed=7, years=1)
+    assert {r["car_type"] for r in rows} == {demo.MODEL} and demo.MODEL.startswith("Gravity")
+    assert "SelfDrivingMilesSinceReset" not in rows[0], "no Tesla meter"
+    assert {r["fast_charger_type"] for r in rows} <= {"CCS", "<invalid>"}, "no Supercharger"
+    versions = {r["car_version"] for r in rows}
+    assert all(v.count(".") == 2 and int(v.split(".")[0]) < 10 for v in versions), versions  # "3.4.1", never "2026.20.6"
+    out = replay(parse(demo.export_csv(rows)))
+    assert out["charging_sessions"] and not any(c.get("supercharger") for c in out["charging_sessions"])
+    assert 3.0 < 1000 / demo.WH_PER_MI < 4.5, "about 3.5 mi/kWh"
+
+
+def test_a_teslafi_export_stores_as_a_tesla_unless_its_vin_names_another_maker():
+    from teslafi_load import make_of_export
+
+    assert make_of_export("5YJ3E1EA0JF000001") == "Tesla"
+    assert make_of_export("ZZZ00000000000000") == "Tesla", "a VIN make_of cannot read"
+    assert make_of_export("") == "Tesla" and make_of_export(None) == "Tesla"
+    assert make_of_export(__import__("demo").VIN) == "Lucid"
+
+
+def test_a_driven_demo_car_has_its_cabin_near_70_and_a_7uu_vin():
+    from datetime import datetime
+
+    import demo
+    import identity
+
+    assert demo.VIN.startswith("7UU") and identity.make_of(demo.VIN, None) == "Lucid"
+    rows = demo.generate(days=10, seed=7)
+    assert {r["inside_tempF"] for r in rows if r["shift_state"] == "D"} == {"70"}
+    feed, _ = demo.mid_drive(datetime(2026, 11, 3, 8, 0), 80.0, 12_000.0)
+    assert {r["inside_tempF"] for r in feed if r["shift_state"] == "D"} == {"69"}

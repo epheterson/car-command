@@ -1,4 +1,4 @@
-"""Alert channels added in Settings › Alerts: Discord, Telegram, e-mail, Pushover and a webhook.
+"""Alert channels added in Settings › Alerts: Discord, Telegram, e-mail, Pushover, ntfy and a webhook.
 
 One channel of each kind, kept in cc_state as `alert_channel:<kind>` with its fields sealed together
 (sources.Vault, bound to that key) and only the last four of its first field beside them in the
@@ -10,6 +10,7 @@ from an event and a test-send take the same road.
 from __future__ import annotations
 
 import json
+import re
 import urllib.parse
 
 from notify import CHANNELS, parse_smtp_url
@@ -22,6 +23,7 @@ FIELDS: dict[str, tuple[tuple[str, str, bool, str], ...]] = {
     "telegram": (("token", "Bot token", True, "123456:ABC…"), ("chat_id", "Chat id", True, "123456789")),
     "email": (("smtp_url", "SMTP URL", True, "smtps://user:password@smtp.example.com:465"), ("to", "To", True, "you@example.com"), ("from", "From", False, "optional")),
     "pushover": (("token", "App token", True, ""), ("user", "User key", True, "")),
+    "ntfy": (("topic", "Topic", True, "a long name nobody would guess"), ("server", "Server", False, "https://ntfy.sh"), ("token", "Access token", False, "optional")),
     "webhook": (("url", "URL", True, "https://"), ("token", "Bearer token", False, "optional")),
 }
 assert set(FIELDS) == set(CHANNELS)  # a new channel kind has its form here too
@@ -50,6 +52,12 @@ def check(kind: str, form) -> dict:
         raise ChannelError("A Discord webhook is an https address.")
     if kind == "webhook" and not _web(out["url"], False):
         raise ChannelError("A webhook is an http or https address.")
+    if kind == "ntfy":
+        out["server"] = out["server"] or "https://ntfy.sh"
+        if not _web(out["server"], False):
+            raise ChannelError("A server is an http or https address.")
+        if not re.fullmatch(r"[-_A-Za-z0-9]{1,64}", out["topic"]):
+            raise ChannelError("A topic is up to 64 letters, digits, - and _.")
     if kind == "email" and (parse_smtp_url(out["smtp_url"]) is None or "@" not in out["to"]):
         raise ChannelError("Use an smtp:// or smtps:// address, and a recipient with an @.")
     return out

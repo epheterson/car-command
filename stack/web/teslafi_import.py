@@ -237,7 +237,7 @@ VIN_MODEL = {"S": "Model S", "3": "Model 3", "X": "Model X", "Y": "Model Y", "C"
 # Usable pack capacity in kWh, for "energy used = capacity x battery drop". Long Range
 # packs for both household cars; the export carries nothing better. Editable in
 # drives.capacity if a car turns out to be a different trim.
-USABLE_KWH = {"Model 3": 75.0, "Model Y": 75.0, "Model S": 95.0, "Model X": 95.0, "Cybertruck": 120.0}
+USABLE_KWH = {"Model 3": 75.0, "Model Y": 75.0, "Model S": 95.0, "Model X": 95.0, "Cybertruck": 120.0, "Gravity": 120.0}
 
 
 def model_from_vin(vin: str | None) -> str | None:
