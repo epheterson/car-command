@@ -23,6 +23,8 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ### Changed
 - **Dependencies:** Tailscale 1.106.6 for the Tesla stream, in Compose and in the one container; FastAPI 0.168, uvicorn 0.58, python-multipart 0.0.37, webauthn 3.1 and pypdf 7.4.
+### Fixed
+- **The Map says when it has nothing to show:** a month with no drives or charges, one before the first reading, or a layer with no charges looked like a map that had not loaded. The month arrows say why they are off under Where it charges.
 
 ## [0.3.1] - 2026-12-27
 

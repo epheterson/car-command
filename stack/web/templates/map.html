@@ -14,6 +14,7 @@
   <button type="button" class="chip-t" data-layer="heat" aria-pressed="false"><i class="k-heat"></i>Where it charges</button>
   <button type="button" class="chip-t" data-layer="cells" aria-pressed="false"><i class="k-cells"></i>Everywhere</button>
 </div>
+<p class="muted small map-empty" id="map-empty" role="status" hidden></p>
 <div id="map" class="map tall"></div>
 <div class="heat-key" id="heat-key" hidden><span class="hk-bar" aria-hidden="true"></span><span id="hk-text"></span></div>
 <section class="group heat-top" id="heat-top" hidden><h2 class="sec">Where it charges <a class="sec-more" href="{{ root }}/charging{{ q }}#where">Every place ›</a></h2><div class="group-b" id="heat-list"></div></section>
@@ -51,14 +52,32 @@ document.addEventListener("DOMContentLoaded", function () {
   LAYERS.forEach(function (k) { on[k] = lit.indexOf(k) >= 0; });
   var hidden = CCView.decodeIds(q.x);
   order.forEach(function (v) { if (hidden.indexOf(CCView.tail(v)) >= 0) on.cars[v] = false; });
+  // a layer with nothing in it says so, above the map: an empty map alone looks like one that did not load
+  var monthIn = false, before = {{ (since is not none and since and window.end <= since)|tojson }};
+  function anyOn(by) { return Object.keys(by).some(carOn); }
+  function empties() {
+    var says = [], old = false;
+    if (on.heat && heatPts && !heatPts.some(function (c) { return carOn(order[c[3]] || "car"); })) says.push(heatPts.length ? "No charges for the cars shown." : "No charges recorded yet.");
+    else if (on.heat && heatPts) says.push("Where it charges covers all time, so the month picker is off.");
+    if (on.charges && !on.heat && monthIn && !anyOn(routes) && !anyOn(charges)) { says.push("No drives or charges in {{ window.label }}."); old = before; }
+    if (on.cells && cells && !anyOn(cells)) says.push(Object.keys(cells).length ? "No positions for the cars shown." : "No positions recorded yet.");
+    var p = document.getElementById("map-empty");
+    p.textContent = says.join(" ");
+    if (old) {
+      p.appendChild(document.createTextNode(" Readings here start in {{ since|local('%B %Y') if since else '' }}; older history comes in on "));
+      var a = document.createElement("a"); a.href = "{{ root }}/settings/cars"; a.textContent = "Settings › Cars and sources"; p.appendChild(a); p.appendChild(document.createTextNode("."));
+    }
+    p.hidden = !says.length;
+  }
   function show(layer, yes) { if (yes) layer.addTo(map); else map.removeLayer(layer); }
   function sync() {
+    empties();
     Object.keys(routes).forEach(function (v) { show(routes[v], on.charges && carOn(v)); });
     // Where it charges is all time: the month's lines fade under it, and the month picker rests
     var box = document.getElementById("map"), step = document.getElementById("map-month");
     box.classList.toggle("heat-on", on.heat);
     if (step) { step.classList.toggle("rest", on.heat); step.setAttribute("aria-disabled", on.heat ? "true" : "false"); }
-    document.getElementById("heat-key").hidden = !(on.heat && heatPts);
+    document.getElementById("heat-key").hidden = !(on.heat && heatPts && heatPts.length);
     document.getElementById("heat-top").hidden = !(on.heat && heatTop && heatTop.length);
     Object.keys(charges).forEach(function (v) { show(charges[v], on.charges && carOn(v)); });
     if (cells) Object.keys(cells).forEach(function (v) { show(cells[v], on.cells && carOn(v)); });
@@ -107,6 +126,7 @@ document.addEventListener("DOMContentLoaded", function () {
       CCMap.route(map, s.pts, CCMap.palette[s.c]).removeFrom(map).addTo(routes[s.v]);
       all = all.concat(s.pts);
     });
+    monthIn = true;
     sync();
     if (all.length && !pinned) map.fitBounds(all, { padding: [24, 24] });
     fitted();
