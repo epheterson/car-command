@@ -35,20 +35,30 @@
         .catch((err) => { if (!CCPasskey.quiet(err)) tell(err.message || "Passkey not recognised."); });
     });
     const secret = row.querySelector("[data-cf-secret]");
-    const go = () => post(root + "/commands/step-up", { password: secret.value }, true).then((out) => { secret.value = ""; if (out.ok) done(); else tell(out.said); });
+    let asking = false; // one check at a time: a second press while it is out would save the form twice
+    const go = () => {
+      if (asking) return;
+      asking = true;
+      post(root + "/commands/step-up", { password: secret.value }, true).then((out) => { secret.value = ""; if (out.ok) done(); else tell(out.said); }).finally(() => { asking = false; });
+    };
     row.querySelector("[data-cf-go]")?.addEventListener("click", go);
     secret?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
     return row;
   };
   document.querySelectorAll("[data-cf-row]:not([hidden])").forEach((row) => wire(row, () => location.assign(location.pathname + location.search)));
   const blank = document.querySelector("template[data-cf-blank]");
+  // each form keeps the row it was given: a button outside its form (Mint a token) puts the row outside it too
+  const given = new Map();
   document.querySelectorAll("form[data-power]").forEach((f) => f.addEventListener("submit", (e) => {
     if (f.dataset.cfOk === "1" || !(RAISES[f.dataset.power] || (() => false))(f)) return;
     e.preventDefault();
+    // the form's own button pressed with the PIN or password already typed is the row's OK
+    if (given.get(f)?.querySelector("[data-cf-secret]")?.value) return given.get(f).querySelector("[data-cf-go]").click();
     const send = () => { f.dataset.cfOk = "1"; f.classList.add("sb-saving"); HTMLFormElement.prototype.submit.call(f); };
     post(root + "/settings/confirmed").then((st) => {
       if (st.ok) return send();
-      let row = f.querySelector("[data-cf-row]") || (blank && wire(blank.content.firstElementChild.cloneNode(true), send));
+      let row = given.get(f) || f.querySelector("[data-cf-row]");
+      if (!row && blank) given.set(f, (row = wire(blank.content.firstElementChild.cloneNode(true), send)));
       if (!row) return;
       if (!row.isConnected) { const at = e.submitter && e.submitter.closest(".acts, .savebar, .set-c"); at ? at.before(row) : f.prepend(row); }
       row.hidden = false;
