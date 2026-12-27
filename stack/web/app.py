@@ -484,6 +484,21 @@ def latest_fixes() -> dict[str, datetime]:
     return cached("latest_fixes", 20, load)
 
 
+def newest_readings() -> dict[str, datetime]:
+    """When each car was last heard from, for Cars and sources: its newest position or state, by an indexed
+    lookup each, kept twenty seconds. The hourly data checks hold the same, up to an hour old."""
+
+    def load():
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT v.vin, GREATEST((SELECT p.at FROM cc_positions p WHERE p.vin = v.vin ORDER BY p.at DESC LIMIT 1),"
+                " (SELECT s.last_date FROM states s WHERE s.vin = v.vin ORDER BY s.first_date DESC LIMIT 1)) AS at FROM vehicles v"
+            ).fetchall()
+        return {r["vin"]: r["at"] for r in rows if r["at"]}
+
+    return cached("newest_readings", 20, load)
+
+
 def reported_vehicle(vin: str | None = None) -> dict:
     vin = vin or None  # the empty car has a blank vin; that is "no car", not "a car called ''"
     g = garage()
@@ -6758,7 +6773,8 @@ def cars_context(ctx: dict) -> dict:
         return teslafi.results.get(vin) if kind == "feed" else teslamate_status([vin]) if kind == "teslamate" else None
 
     checks = {d["vin"]: d["facts"] for d in ctx["data_checks"]}
-    newest = {vin: f.get("raw_newest") or f.get("derived_newest") for vin, f in checks.items()}
+    heard = newest_readings()
+    newest = {vin: max((t for t in (f.get("raw_newest") or f.get("derived_newest"), heard.get(vin)) if t), default=None) for vin, f in checks.items()}
     packs = {vin: c["pack"] for vin, c in caps.items()}
     choices = writer_options(writer)
     cards = carspage.cards(vehicles, makes, writer, {vin: status(vin) for vin in writer}, newest, packs, accts, choices=choices)
