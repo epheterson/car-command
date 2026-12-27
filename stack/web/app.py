@@ -504,6 +504,21 @@ def latest_fixes() -> dict[str, datetime]:
     return cached("latest_fixes", 20, load)
 
 
+def newest_readings() -> dict[str, datetime]:
+    """When each car was last heard from, for Cars and sources: its newest position or state, by an indexed
+    lookup each, kept twenty seconds. The hourly data checks hold the same, up to an hour old."""
+
+    def load():
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT v.vin, GREATEST((SELECT p.at FROM cc_positions p WHERE p.vin = v.vin ORDER BY p.at DESC LIMIT 1),"
+                " (SELECT s.last_date FROM states s WHERE s.vin = v.vin ORDER BY s.first_date DESC LIMIT 1)) AS at FROM vehicles v"
+            ).fetchall()
+        return {r["vin"]: r["at"] for r in rows if r["at"]}
+
+    return cached("newest_readings", 20, load)
+
+
 def reported_vehicle(vin: str | None = None) -> dict:
     vin = vin or None  # the empty car has a blank vin; that is "no car", not "a car called ''"
     g = garage()
@@ -683,7 +698,7 @@ def stored_vehicle(vin: str) -> dict:
         v = conn.execute("SELECT vin, name, manufacturer, model FROM vehicles WHERE vin = %s", (vin,)).fetchone()
         if v is None:
             raise HTTPException(404, "No such vehicle.")
-        pos = conn.execute("SELECT at, latitude, longitude, level, odometer FROM cc_positions WHERE vin = %s ORDER BY at DESC LIMIT 1", (vin,)).fetchone()
+        pos = conn.execute("SELECT at, latitude, longitude, level, odometer, state FROM cc_positions WHERE vin = %s ORDER BY at DESC LIMIT 1", (vin,)).fetchone()
         # The newest run by first_date, on the (drive_id or vin, first_date) indexes, with the drive id
         # resolved first: ordered by last_date (no index) each was a scan of the whole table, 50 ms a page.
         lvl = conn.execute(f"SELECT l.level, l.last_date FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = {DRIVE_OF} ORDER BY l.first_date DESC LIMIT 1", (vin,)).fetchone()
@@ -711,6 +726,14 @@ def stored_vehicle(vin: str) -> dict:
     known = places()
     lat, lon = (pos["latitude"], pos["longitude"]) if pos else (None, None)
     soc = lvl["level"] if lvl else (pos["level"] if pos else None)
+    # TeslaMate's newest position comes every minute and the levels and states every ten: until they catch up, the position is the car now.
+    if pos and battery_level(pos["level"]) is not None and lvl and lvl["last_date"] and pos["at"] > lvl["last_date"]:
+        soc = pos["level"]
+    if pos and (st is None or (st["last_date"] and pos["at"] > st["last_date"])) and datetime.now(timezone.utc) - pos["at"] <= nowpage.FEED_FRESH:
+        if pos.get("state") == "DRIVING":
+            status = "Driving"
+        elif pos.get("state") == "PARKED" and status != "Ready":
+            status = "Idle"
     # The feed's history is rewritten once an hour; its newest row is the car now.
     clock = datetime.now(timezone.utc)
     now_status = nowpage.feed_status(feed, updated, clock)
@@ -2154,8 +2177,13 @@ def sparkline(series: list[tuple[datetime, float]], width: int = 600, height: in
 
 def car_levels_sql() -> str:
     """Each car's newest battery reading, for the sidebar: one indexed lookup per car
-    (drive_levels is keyed on drive and date), a few milliseconds for the garage."""
-    return "SELECT d.vin, (SELECT l.level FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = d.id ORDER BY l.first_date DESC LIMIT 1) AS level FROM drives d"
+    (drive_levels is keyed on drive and date), a few milliseconds for the garage. A position newer
+    than the levels has the say, as on the car's own page."""
+    return (
+        "SELECT d.vin, CASE WHEN p.level <= 100.5 AND (l.last_date IS NULL OR p.at > l.last_date) THEN p.level ELSE l.level END AS level FROM drives d"
+        " LEFT JOIN LATERAL (SELECT level, last_date FROM drive_levels WHERE (level <= 100.5) IS NOT FALSE AND drive_id = d.id ORDER BY first_date DESC LIMIT 1) l ON true"
+        " LEFT JOIN LATERAL (SELECT level, at FROM cc_positions WHERE vin = d.vin ORDER BY at DESC LIMIT 1) p ON true"
+    )
 
 
 def car_levels() -> dict[str, float]:
@@ -6791,7 +6819,8 @@ def cars_context(ctx: dict) -> dict:
         return teslafi.results.get(vin) if kind == "feed" else teslamate_status([vin]) if kind == "teslamate" else None
 
     checks = {d["vin"]: d["facts"] for d in ctx["data_checks"]}
-    newest = {vin: f.get("raw_newest") or f.get("derived_newest") for vin, f in checks.items()}
+    heard = newest_readings()
+    newest = {vin: max((t for t in (f.get("raw_newest") or f.get("derived_newest"), heard.get(vin)) if t), default=None) for vin, f in checks.items()}
     packs = {vin: c["pack"] for vin, c in caps.items()}
     choices = writer_options(writer)
     cards = carspage.cards(vehicles, makes, writer, {vin: status(vin) for vin in writer}, newest, packs, accts, choices=choices)
