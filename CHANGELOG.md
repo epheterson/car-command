@@ -4,6 +4,9 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+### Fixed
+- **Making an API token no longer asks to leave the page:** typing the PIN or password that confirms it counted as an unsaved change, so the browser warned before the token was made.
+
 ## [0.3.1] - 2026-12-27
 
 ### Highlights

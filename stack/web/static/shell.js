@@ -51,10 +51,11 @@
   window.addEventListener("pageshow", function (e) { if (e.persisted) document.querySelectorAll("form[data-hold]").forEach(function (f) { holdButtons(f, false); }); });
   // Settings: a form marked data-savebar keeps its Save bar out of the way until something in
   // it changes, and again after Revert. Without this script the bar simply stays. A field that
-  // belongs to another form (form="…", Find my plan's search) does not count.
+  // belongs to another form (form="…", Find my plan's search) does not count, nor does the PIN
+  // or password typed to confirm one (confirm.js): that is never a change to save.
   document.querySelectorAll("form[data-savebar]").forEach(function (f) {
     f.classList.add("sb-js");
-    function dirty(e) { if (e.target.hasAttribute("data-autosave")) return; if (!e.target.form || e.target.form === f) f.classList.add("sb-dirty"); }
+    function dirty(e) { if (e.target.hasAttribute("data-autosave") || e.target.closest("[data-cf-row]")) return; if (!e.target.form || e.target.form === f) f.classList.add("sb-dirty"); }
     f.addEventListener("input", dirty);
     f.addEventListener("change", dirty);
     f.addEventListener("reset", function () { f.classList.remove("sb-dirty"); });
