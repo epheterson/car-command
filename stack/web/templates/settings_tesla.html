@@ -203,7 +203,7 @@
   });
   document.querySelectorAll("button.copy").forEach(b => b.addEventListener("click", () => {
     const text = b.dataset.copy; if (!text) return;
-    (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => { b.textContent = "Copied"; }, () => { b.textContent = "Select and copy"; });
+    ccCopy(text).then(() => { b.textContent = "Copied"; }, () => { b.textContent = "Select and copy"; });
   }));
   // After a key link is opened, look for the key every 10 s for five minutes: each look is a billed call.
   const waiting = () => document.querySelectorAll(".keycar .keyadd").length;

@@ -237,8 +237,7 @@
   secret?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); stepGo(); } });
 })();
 document.querySelectorAll("[data-copy-token]").forEach((b) => b.addEventListener("click", () => {
-  if (!navigator.clipboard) return;
-  navigator.clipboard.writeText(b.dataset.copyToken).then(() => { b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); }, () => {});
+  ccCopy(b.dataset.copyToken).then(() => { b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1500); }, () => { b.textContent = "Select and copy"; });
 }));
 </script>
 {% endblock %}

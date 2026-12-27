@@ -5,7 +5,9 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 ## [Unreleased]
 
 ### Fixed
-- **TeslaMate cars you don't follow leave the pages:** unticking a car under Follow stopped reading it, but the menu, All cars and the lists went on showing it. It is hidden now, unless another source or an import has it too. Its history is kept, so ticking it again brings it back.
+- **Making an API token no longer asks to leave the page:** typing the PIN or password that confirms it counted as an unsaved change, so the browser warned before the token was made.
+- **One box to confirm a new API token:** pressing Mint a token again added another PIN or password box and ignored what was typed. There is one box now, and the button uses it.
+- **Copy works on a plain http address:** the Copy button beside a new API token, and those in the alert and Tesla setup steps, did nothing unless the site was open on https.
 
 ## [0.3.1] - 2026-12-27
 
