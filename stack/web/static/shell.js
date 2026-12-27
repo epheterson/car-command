@@ -51,10 +51,11 @@
   window.addEventListener("pageshow", function (e) { if (e.persisted) document.querySelectorAll("form[data-hold]").forEach(function (f) { holdButtons(f, false); }); });
   // Settings: a form marked data-savebar keeps its Save bar out of the way until something in
   // it changes, and again after Revert. Without this script the bar simply stays. A field that
-  // belongs to another form (form="…", Find my plan's search) does not count.
+  // belongs to another form (form="…", Find my plan's search) does not count, nor does the PIN
+  // or password typed to confirm one (confirm.js): that is never a change to save.
   document.querySelectorAll("form[data-savebar]").forEach(function (f) {
     f.classList.add("sb-js");
-    function dirty(e) { if (e.target.hasAttribute("data-autosave")) return; if (!e.target.form || e.target.form === f) f.classList.add("sb-dirty"); }
+    function dirty(e) { if (e.target.hasAttribute("data-autosave") || e.target.closest("[data-cf-row]")) return; if (!e.target.form || e.target.form === f) f.classList.add("sb-dirty"); }
     f.addEventListener("input", dirty);
     f.addEventListener("change", dirty);
     f.addEventListener("reset", function () { f.classList.remove("sb-dirty"); });
@@ -68,6 +69,24 @@
     e.returnValue = "";
   });
 })();
+
+// Copy text: a promise that fails when the browser would not. The clipboard API is there only on
+// https and localhost; on a plain http address the older way, a selected field, still copies.
+window.ccCopy = function (text) {
+  function older() {
+    var was = document.activeElement, t = document.createElement("textarea"), ok = false;
+    t.value = text;
+    t.setAttribute("readonly", "");
+    t.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(t);
+    t.select();
+    try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+    t.remove();
+    if (was && was.focus) was.focus({ preventScroll: true });
+    return ok ? Promise.resolve() : Promise.reject(new Error("copy"));
+  }
+  return navigator.clipboard ? navigator.clipboard.writeText(text).catch(older) : older();
+};
 
 // A place name anywhere (a `.pn`: filters.place_refs, a map popup) opens the naming card
 // beside it. The card's script (placecard.js) and markup come on the first tap, never with
