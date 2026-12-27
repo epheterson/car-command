@@ -17,8 +17,7 @@
 </picture>
 
 <p>
-<a href="https://github.com/epheterson/car-command/actions/workflows/test.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/epheterson/car-command/test.yml?branch=main&label=tests"></a>
-<a href="https://github.com/epheterson/car-command/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/epheterson/car-command?label=release"></a>
+<a href="https://github.com/epheterson/car-command/actions/workflows/test.yml"><img alt="tests" src="https://github.com/epheterson/car-command/actions/workflows/test.yml/badge.svg?branch=main"></a>
 <a href="LICENSE"><img alt="PolyForm Noncommercial license" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-555"></a>
 </p>
 
