@@ -93,7 +93,7 @@
     {% if a.where == 'app' and a.kind == 'tesla' and pw_card %}<div class="set-row sub"><span class="set-l">Powerwall<span class="set-s">{{ pw_card.text }}</span></span><div class="set-c"><a class="btn sm{{ ' primary' if pw_card.todo }}" href="{{ root }}/settings/sources/tesla#pw">{{ pw_card.action }}</a></div></div>{% endif %}
     {% if a.where == 'app' and a.kind == 'teslamate' and a.readable %}{% set followed = a.config.get('vins') or [] %}
     <form method="post" action="{{ root }}/settings/sources/{{ a.id }}/cars" class="set-row sub follow"><input type="hidden" name="csrf_token" value="{{ csrf }}">
-      <span class="set-l">Follow</span><div class="set-c">
+      <span class="set-l">Follow {% call i.info("What unticking does") %}A car you untick is no longer read, and leaves the pages unless another source or an import has it too. Its history is kept: tick it again and it is back.{% endcall %}</span><div class="set-c">
       {% for c in (a.config.get('cars') or []) %}<label class="check"><input type="checkbox" name="vin_{{ c.vin }}"{% if not followed or c.vin in followed %} checked{% endif %}> {{ c.name or c.vin[-6:] }}</label>{% else %}{% for v in followed %}<label class="check"><input type="checkbox" name="vin_{{ v }}" checked> {{ v[-6:] }}</label>{% endfor %}{% endfor %}
       <button type="submit" class="btn sm">Save</button></div></form>{% endif %}
   {% endif %}{% else %}

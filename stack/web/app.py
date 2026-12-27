@@ -411,11 +411,11 @@ def with_shown(rows):
 
 def all_vehicles() -> list[dict]:
     """Every vehicle Car Command knows: live ones from the connector, imported ones from the database."""
-    live = garage()
+    live, hidden = garage(), hidden_cars()
     out = [{"vin": vin, "name": leaf(v, "name") or vin, "live": True} for vin, v in live.items()]
     with db() as conn:
         for r in conn.execute("SELECT vin, name FROM vehicles ORDER BY name").fetchall():
-            if r["vin"] not in live:
+            if r["vin"] not in live and r["vin"] not in hidden:
                 out.append({"vin": r["vin"], "name": r["name"] or r["vin"], "live": False})
     shown = carnames.display_names({v["vin"]: v["name"] for v in out}, current_settings().get("car_names"))
     SHOWN.clear()
@@ -425,6 +425,24 @@ def all_vehicles() -> list[dict]:
     # by the source's name, then VIN, whatever each car's source: the menu and All cars list them in the same
     # order every time, and renaming a car does not move it
     return sorted(out, key=lambda v: (nowpage.car_sort_key(v["source_name"]), v["vin"]))
+
+
+UNFOLLOWED: set[str] = set()  # the cars a TeslaMate source lists and does not follow, set by apply_sources
+
+
+def hidden_cars() -> set[str]:
+    """The unfollowed TeslaMate cars no page shows: those with nothing but what following them brought in.
+    A car another source or an import knows stays. Nothing is deleted, so following one again brings it
+    back as it was. Kept a minute, and no query at all while every car is followed."""
+    if not UNFOLLOWED:
+        return set()
+
+    def load():
+        with db() as conn:
+            rows = conn.execute("SELECT DISTINCT vin FROM cc_imports WHERE vin = ANY(%s) AND id <> 'teslamate-live:' || vin", (sorted(UNFOLLOWED),)).fetchall()
+        return UNFOLLOWED - {r["vin"] for r in rows}
+
+    return cached("hidden_cars", 60, load) - set(teslafi.vin_for_token.values()) - set(tesla_stream_worker.vins) - set(garage())
 
 
 def reported_at(v: dict) -> datetime | None:
@@ -493,7 +511,7 @@ def reported_vehicle(vin: str | None = None) -> dict:
         # No connector, or none configured yet. Fall back to imported history, and to a
         # car-shaped nothing when there is not even that, so the page can say what to do.
         with db() as conn:
-            first = conn.execute("SELECT vin FROM vehicles ORDER BY name LIMIT 1").fetchone()
+            first = conn.execute("SELECT vin FROM vehicles WHERE vin <> ALL(%s) ORDER BY name LIMIT 1", (sorted(hidden_cars()),)).fetchone()
         return stored_vehicle(first["vin"]) if first else empty_car()
     vin, v = (vin, g[vin]) if vin else next(iter(g.items()))
     updated_dt = reported_at(v)
@@ -1193,7 +1211,8 @@ def place_arrivals() -> list[tuple]:
                               LEAD(start_date) OVER (PARTITION BY vin ORDER BY start_date) AS left_at
                        FROM trips t WHERE TRUE{driveedits.ABSORBED}) t
                    WHERE arrived IS NOT NULL AND lat IS NOT NULL""").fetchall()
-        return [(r["vin"], r["lat"], r["lon"], r["arrived"], r["left_at"]) for r in rows]
+        hidden = hidden_cars()
+        return [(r["vin"], r["lat"], r["lon"], r["arrived"], r["left_at"]) for r in rows if r["vin"] not in hidden]
 
     return cached("place_arrivals", 600, load)
 
@@ -1829,8 +1848,11 @@ def _finish_drive(r: dict, known: list[dict], cells: dict | None = None, energy:
 
 
 def _vin_clause(vin: str | None) -> tuple[str, list]:
-    """`vin` None or "all" means every car in the garage."""
-    return ("", []) if vin in (None, GARAGE) else (" AND t.vin = %s", [vin])
+    """`vin` None or "all" means every car in the garage, but the hidden ones."""
+    if vin not in (None, GARAGE):
+        return " AND t.vin = %s", [vin]
+    hidden = hidden_cars()
+    return (" AND t.vin <> ALL(%s)", [sorted(hidden)]) if hidden else ("", [])
 
 
 def drives(vin: str | None, limit: int | None = 50, start: datetime | None = None, end: datetime | None = None) -> list[dict]:
@@ -12275,6 +12297,13 @@ def apply_sources() -> dict:
         LOG.warning("sources: %s; using .env", err)
         rows = []
     eff = sources.effective(rows, os.environ)
+    unfollowed = sources.unfollowed(rows)
+    if unfollowed != UNFOLLOWED:
+        UNFOLLOWED.clear()
+        UNFOLLOWED.update(unfollowed)
+        _cache.pop("hidden_cars", None)
+        _cache.pop("place_arrivals", None)
+        forget_places()  # the stays and the top routes add every car up
     teslafi.use(eff["teslafi"])
     teslamate.use(eff["teslamate"]["url"], eff["teslamate"]["vins"])
     tesla_stream_worker.use(tesla_streaming(rows))

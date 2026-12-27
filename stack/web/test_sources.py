@@ -55,6 +55,15 @@ def test_effective_uses_env_until_the_table_has_that_kind():
     assert effective(rows, env)["teslamate"] == {"url": "postgresql://table", "vins": [ALPHA]}
 
 
+def test_unfollowed_is_what_a_teslamate_source_lists_and_nobody_ticked():
+    from sources import unfollowed
+
+    cars = [{"vin": ALPHA, "name": "Alpha"}, {"vin": BRAVO, "name": "Bravo"}]
+    assert unfollowed([row("teslamate", None, "postgresql://t", config={"vins": [ALPHA], "cars": cars})]) == {BRAVO}
+    assert unfollowed([row("teslamate", None, "postgresql://t", config={"vins": [], "cars": cars})]) == set(), "none ticked follows them all, as the poller does"
+    assert unfollowed([row("teslafi", BRAVO, "tok-b")]) == set() and unfollowed([]) == set()
+
+
 def test_effective_ignores_rows_it_cannot_open():
     env = {"TESLAFI_TOKENS": f"{ALPHA}:tok-a"}
     got = effective([row("teslafi", BRAVO, None)], env)

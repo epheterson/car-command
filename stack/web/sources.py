@@ -154,6 +154,16 @@ def effective(rows: list[dict], env) -> dict:
     return {"teslafi": teslafi, "teslamate": teslamate, "moved": moved}
 
 
+def unfollowed(rows: list[dict]) -> set[str]:
+    """The cars a TeslaMate source lists and does not follow. None ticked follows them all, as the poller reads it."""
+    out: set[str] = set()
+    for r in rows:
+        config = r["config"] or {}
+        if r["kind"] == "teslamate" and r["enabled"] and config.get("vins"):
+            out |= {c["vin"] for c in config.get("cars") or []} - set(config["vins"])
+    return out
+
+
 def scrub(text: str, *secrets: str) -> str:
     """The text with every secret (and the password inside a database URL) masked."""
     for s in secrets:

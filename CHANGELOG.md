@@ -4,6 +4,9 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+### Fixed
+- **TeslaMate cars you don't follow leave the pages:** unticking a car under Follow stopped reading it, but the menu, All cars and the lists went on showing it. It is hidden now, unless another source or an import has it too. Its history is kept, so ticking it again brings it back.
+
 ## [0.3.1] - 2026-12-27
 
 ### Highlights
