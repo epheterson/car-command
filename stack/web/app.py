@@ -295,6 +295,11 @@ def leaf(node: dict, *path: str):
     return node.get("val") if isinstance(node, dict) else None
 
 
+def battery_level(value) -> float | None:
+    """The battery level the car gave, or None for one it cannot have: a Lucid sends 255 for "not known"."""
+    return value if value is not None and 0 <= value <= 100.5 else None
+
+
 def tristate(value, yes: str, no: str) -> bool | None:
     """True, False, or None for anything the car did not actually say."""
     if value == yes:
@@ -505,7 +510,7 @@ def reported_vehicle(vin: str | None = None) -> dict:
         status,
         leaf(v, "charging", "estimated_date_reached"),
         leaf(v, "charging", "power"),
-        leaf(v, "drives", "primary", "level"),
+        battery_level(leaf(v, "drives", "primary", "level")),
         leaf(v, "charging", "settings", "target_level"),
         leaf(v, "battery_capacity_kwh") or leaf(v, "drives", "primary", "battery", "available_capacity"),
         clock,
@@ -518,7 +523,7 @@ def reported_vehicle(vin: str | None = None) -> dict:
         "software": leaf(v, "software", "version"),
         "status": status,
         "status_class": status.lower(),
-        "soc": leaf(v, "drives", "primary", "level"),
+        "soc": battery_level(leaf(v, "drives", "primary", "level")),
         "range_mi": km_to_mi(leaf(v, "drives", "primary", "range")),
         "range_full_mi": km_to_mi(leaf(v, "drives", "primary", "range_estimated_full")),
         "odometer_mi": km_to_mi(leaf(v, "odometer")),
@@ -661,7 +666,7 @@ def stored_vehicle(vin: str) -> dict:
         pos = conn.execute("SELECT at, latitude, longitude, level, odometer FROM cc_positions WHERE vin = %s ORDER BY at DESC LIMIT 1", (vin,)).fetchone()
         # The newest run by first_date, on the (drive_id or vin, first_date) indexes, with the drive id
         # resolved first: ordered by last_date (no index) each was a scan of the whole table, 50 ms a page.
-        lvl = conn.execute(f"SELECT l.level, l.last_date FROM drive_levels l WHERE l.drive_id = {DRIVE_OF} ORDER BY l.first_date DESC LIMIT 1", (vin,)).fetchone()
+        lvl = conn.execute(f"SELECT l.level, l.last_date FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = {DRIVE_OF} ORDER BY l.first_date DESC LIMIT 1", (vin,)).fetchone()
         rng = conn.execute(f"SELECT l.range FROM drive_ranges l WHERE l.drive_id = {DRIVE_OF} ORDER BY l.first_date DESC LIMIT 1", (vin,)).fetchone()
         st = conn.execute("SELECT state::text AS s, last_date FROM states WHERE vin = %s ORDER BY first_date DESC LIMIT 1", (vin,)).fetchone()
         cap = conn.execute("SELECT capacity FROM drives WHERE vin = %s ORDER BY id LIMIT 1", (vin,)).fetchone()
@@ -2091,7 +2096,7 @@ def battery_series(vin: str, days: int = 7) -> list[tuple[datetime, float]]:
         rows = conn.execute(
             """
             SELECT l.first_date, l.level FROM drive_levels l JOIN drives d ON d.id = l.drive_id
-            WHERE d.vin = %s AND l.first_date > now() - (%s || ' days')::interval AND l.level IS NOT NULL
+            WHERE (l.level <= 100.5) IS NOT FALSE AND d.vin = %s AND l.first_date > now() - (%s || ' days')::interval AND l.level IS NOT NULL
             ORDER BY l.first_date""",
             (vin, str(days)),
         ).fetchall()
@@ -2119,7 +2124,7 @@ def sparkline(series: list[tuple[datetime, float]], width: int = 600, height: in
 def car_levels_sql() -> str:
     """Each car's newest battery reading, for the sidebar: one indexed lookup per car
     (drive_levels is keyed on drive and date), a few milliseconds for the garage."""
-    return "SELECT d.vin, (SELECT l.level FROM drive_levels l WHERE l.drive_id = d.id ORDER BY l.first_date DESC LIMIT 1) AS level FROM drives d"
+    return "SELECT d.vin, (SELECT l.level FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = d.id ORDER BY l.first_date DESC LIMIT 1) AS level FROM drives d"
 
 
 def car_levels() -> dict[str, float]:
@@ -2375,6 +2380,8 @@ AUTH = {
 # environment or the database; empty means not in use.
 CF: dict = {"team": None, "aud": None, "env_team": False, "env_aud": False}
 PROXIES = proxyauth.parse_proxies(os.environ.get("CC_ACCESS_PROXY"))  # who may present the header; empty: any private, loopback or tailnet peer
+# Whose X-Forwarded-For the sign-in throttle believes: the proxies named here, and the one that may present Access's header.
+TRUSTED_PROXIES = proxyauth.parse_proxies(os.environ.get("CC_TRUSTED_PROXIES")) + PROXIES
 EMAILS = proxyauth.parse_emails(os.environ.get("CC_ACCESS_EMAILS"))  # who counts as signed in; empty: Cloudflare's policy decides
 
 
@@ -2681,6 +2688,9 @@ def api_methods_allowed(scope) -> list[str]:
     return sorted(allowed)
 
 
+GUESTS_OUT = re.compile(r"/settings/(sources|energy|alerts|import)(/|$)")
+
+
 @site.middleware("http")
 async def guard(request: Request, call_next):
     # The rule is written in site-relative paths; the prefix goes back on every redirect.
@@ -2780,6 +2790,9 @@ async def guard(request: Request, call_next):
     if verdict == "login" and cf_on() and not AUTH["password"]:
         return cf_only_page(request)
     if verdict == "pass":
+        if cf is not None and AUTH["password"] and GUESTS_OUT.match(path) and (request.method == "POST" or path.endswith("/tesla/start")) and not owner(request) and not session_ok(cookie):
+            # Someone Access lets in who is not an owner: the cars' accounts, and the addresses the site calls, are not theirs to change.
+            return refusal(request, 403, "Only an owner can change this.", "Sign in with the password, or name the owners in CC_ACCESS_EMAILS.")
         if token is not None:
             request.state.token = token
             # Remembered here and written when the token list is next read: the
@@ -3061,8 +3074,8 @@ def login_form(request: Request, next: str = ""):
 
 
 def sign_in_key(request: Request) -> str:
-    """Who a failed sign-in counts against: judged from the socket's own address, an IPv6 one as its /64 (auth.sign_in_key)."""
-    return auth.sign_in_key(request.headers, socket_peer(request))
+    """Who a failed sign-in counts against (auth.sign_in_key)."""
+    return auth.sign_in_key(request.headers, socket_peer(request), TRUSTED_PROXIES)
 
 
 def socket_peer(request: Request) -> str | None:
@@ -4044,7 +4057,7 @@ def month_levels_sql() -> str:
     """A month's level runs and the one in force when it began, each a range on drive_levels'
     (drive_id, first_date) index (the lateral keeps the second from reading every earlier run),
     so a month of a car logged for years reads that month alone."""
-    run = "SELECT l.first_date, l.last_date, l.level FROM drive_levels l WHERE l.drive_id = d.id AND l.level IS NOT NULL"
+    run = "SELECT l.first_date, l.last_date, l.level FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = d.id AND l.level IS NOT NULL"
     return (
         f"SELECT x.* FROM drives d CROSS JOIN LATERAL ({run} AND l.first_date < %(a)s ORDER BY l.first_date DESC LIMIT 1) x WHERE d.vin = %(vin)s"
         f" UNION ALL SELECT x.* FROM drives d CROSS JOIN LATERAL ({run} AND l.first_date >= %(a)s AND l.first_date < %(b)s) x WHERE d.vin = %(vin)s ORDER BY first_date"
@@ -4342,7 +4355,7 @@ def between_charges(conn, vin: str, t0: datetime, end_level: float | None, when:
     """What the battery did from a charge's end, `t0`, to `when`: Since the last charge on the
     Day page, and What this charge bought (until the next one) on a charge's page. Six
     indexed lookups and one sum over the trips between."""
-    LEVEL_AT = "SELECT l.level AS v, l.last_date FROM drive_levels l JOIN drives d ON d.id = l.drive_id WHERE d.vin = %s AND l.first_date <= %s ORDER BY l.first_date DESC LIMIT 1"
+    LEVEL_AT = "SELECT l.level AS v, l.last_date FROM drive_levels l JOIN drives d ON d.id = l.drive_id WHERE (l.level <= 100.5) IS NOT FALSE AND d.vin = %s AND l.first_date <= %s ORDER BY l.first_date DESC LIMIT 1"
     # Same rewrite as the facts queries, and this one is on a page: with the join
     # inside, each of these scans every drive_ranges row rather than seeking the
     # (drive_id, first_date) index.
@@ -4881,7 +4894,7 @@ def level_at(vin: str, when: datetime) -> float | None:
     with db() as conn:
         row = conn.execute(
             """SELECT l.level FROM drive_levels l JOIN drives d ON d.id = l.drive_id
-                              WHERE d.vin = %s AND l.first_date <= %s ORDER BY l.first_date DESC LIMIT 1""",
+                              WHERE (l.level <= 100.5) IS NOT FALSE AND d.vin = %s AND l.first_date <= %s ORDER BY l.first_date DESC LIMIT 1""",
             (vin, when),
         ).fetchone()
     return row["level"] if row else None
@@ -6499,7 +6512,7 @@ def service_done(request: Request, item_id: int, vin: str = Form("")):
 
 
 @site.post("/service/{item_id}/files")
-async def service_files_add(request: Request, item_id: int, vin: str = Form(""), files: list[UploadFile] = File([])):
+def service_files_add(request: Request, item_id: int, vin: str = Form(""), files: list[UploadFile] = File([])):
     """Receipts and photos on a service record. The form carries the CSRF token in its
     query string because a photo is larger than the guard will read a body to find one."""
     back = "/service" + (f"?vin={vin}" if vin else "")
@@ -6507,7 +6520,7 @@ async def service_files_add(request: Request, item_id: int, vin: str = Form(""),
         if conn.execute("SELECT 1 FROM cc_service WHERE id = %s", (item_id,)).fetchone() is None:
             raise HTTPException(404, "No such service record.")
         for up in files[:5]:
-            data = await up.read(service.MAX_UPLOAD + 1)
+            data = up.file.read(service.MAX_UPLOAD + 1)
             reason = service.allowed_upload(up.filename, up.content_type, len(data))
             if reason:
                 LOG.info("service file refused: %s", reason)
@@ -6679,6 +6692,7 @@ def settings_render(request: Request, section: str, **extra) -> HTMLResponse:
             admin_anywhere=AUTH["admin_anywhere"],
             auth_enabled=AUTH["enabled"],
             has_password=bool(AUTH["password"]),
+            code_command=setup_code_command(),
             password_in_env=bool(os.environ.get("CC_PASSWORD")),
             signin_next=signin_return(request.query_params.get("next")),
             cf_team=CF["team"],
@@ -6691,6 +6705,7 @@ def settings_render(request: Request, section: str, **extra) -> HTMLResponse:
             cf_emails=bool(EMAILS),
             cf_need_code=True,
             cf_proxy_unset=not PROXIES,
+            unnamed_proxy=auth.unnamed_proxy(request.headers, socket_peer(request), TRUSTED_PROXIES),
             plain_http=plain_http(request),
             remembered_apps=remembered_apps(),
             passkey_rows=passkeys_for(passkey_rp(request)),
@@ -7213,7 +7228,7 @@ async def signin_cloudflare_off(request: Request):
 
 
 @site.post("/settings/password")
-async def password_change(request: Request):
+def password_change(request: Request, form: FormData = Depends(posted)):
     """The one household password, changed from Settings. Wrong current passwords count with
     sign-in failures; a change signs out every other device by renewing the signing key."""
     root = request.scope.get("root_path", "")
@@ -7224,7 +7239,6 @@ async def password_change(request: Request):
         r = settings_render(request, "access", pw_error="The password is set in .env (CC_PASSWORD); change it there and restart.")
         r.status_code = 409
         return r
-    form = await request.form()
     key, now = sign_in_key(request), time.time()
     held = FAILURES.wait(key, now, known_device(request))
     if held > 0:
@@ -7232,7 +7246,7 @@ async def password_change(request: Request):
         r.status_code = 429
         return r
     FAILURES.record(key, now)  # counted before the check and forgiven after it: parallel guesses cannot all pass the same wait
-    if not await asyncio.to_thread(auth.verify_password, AUTH["password"], form.get("current") or ""):
+    if not auth.verify_password(AUTH["password"], form.get("current") or ""):
         r = settings_render(request, "access", pw_error="The current password is not right.")
         r.status_code = 401
         return r
@@ -7249,8 +7263,7 @@ async def password_change(request: Request):
     load_auth()
     r = RedirectResponse(f"{root}/settings/access?saved=password", status_code=303)
     set_session(r, request, new_session())
-    await asyncio.to_thread(
-        recorder.notify,
+    recorder.notify(
         f"Car Command's password was changed from {devices.where(seen_from(request)) or 'an unknown address'} at {clockfmt.text(datetime.now(TZ), '%b %-d, %-I:%M %p')}",
         "login",
     )
@@ -7286,9 +7299,8 @@ def teslamate_status(vins: list[str]) -> tuple | None:
 
 
 @site.post("/settings/sources")
-async def source_add(request: Request):
+def source_add(request: Request, form: FormData = Depends(posted)):
     """Test and add: a TeslaFi token or a TeslaMate database, saved only when it answers."""
-    form = await request.form()
     kind = form.get("kind")
     if kind not in sources.KINDS:
         raise HTTPException(404, "No such kind of source.")
@@ -7308,7 +7320,7 @@ async def source_add(request: Request):
         return RedirectResponse(f"{request.scope.get('root_path', '')}/settings/sources/tesla", status_code=303)
     if not VAULT.ready:
         return refuse(409, f"Nothing secret can be saved yet: {VAULT.problem}. Run make secret-key on the host, then restart the site.")
-    if kind in ("lucid", "carconnectivity") and not await asyncio.to_thread(connector_answers):
+    if kind in ("lucid", "carconnectivity") and not connector_answers():
         # Saved anyway, the account would sit on "Signing in…" until someone removed it.
         return refuse(409, f"CarConnectivity is not running, so nothing was saved. Start it: {connector_start()}")
     if kind == "lucid":
@@ -7339,7 +7351,7 @@ async def source_add(request: Request):
     secret = (form.get("token") if kind == "teslafi" else form.get("url")) or ""
     secret = secret.strip()
     # Off the event loop: a check can wait 20 s on TeslaFi or 10 s on a TeslaMate host, and every page would wait with it.
-    checked = await asyncio.to_thread(sources.check_teslafi, secret, teslafi.fetch) if kind == "teslafi" else await asyncio.to_thread(sources.check_teslamate, secret, _teslamate_connect)
+    checked = sources.check_teslafi(secret, teslafi.fetch) if kind == "teslafi" else sources.check_teslamate(secret, _teslamate_connect)
     if not checked["ok"]:
         return refuse(400, checked["error"])
     with db() as conn:
@@ -8133,7 +8145,7 @@ def run_command(
         car.get("make"),
         way,
         enabled=bool(st.get("commands_on")),
-        signed=source == "hold" or command_signed(),
+        signed=command_signed(),
         allowed_tier=commands_mod.tier_of(st.get("command_tiers"), vin),
         stepped_up=stepped,
         offered=command_offered(car, way),
@@ -8961,7 +8973,7 @@ def tesla_start(request: Request, energy: int = 0):
 
 
 @site.get("/settings/sources/tesla/callback")
-async def tesla_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+def tesla_callback(request: Request, code: str = "", state: str = "", error: str = ""):
     """Back from Tesla: the state must be the one we sent, once, within ten minutes."""
     kept = (state_get(TESLA_STATE_KEY) or "").split()
     try:
@@ -8978,11 +8990,11 @@ async def tesla_callback(request: Request, code: str = "", state: str = "", erro
     if not fleet:
         return tesla_render(request, 409, tesla_error="Enter the app's Client ID, secret and domain in step 1 first.")
     try:
-        tokens = await asyncio.to_thread(fleet.exchange, code, tesla_redirect())
+        tokens = fleet.exchange(code, tesla_redirect())
     except tesla_fleet.TeslaError as err:
         return tesla_render(request, 400, tesla_error=err.public)
     try:
-        base = await asyncio.to_thread(fleet.region, tokens["access_token"])
+        base = fleet.region(tokens["access_token"])
     except tesla_fleet.TeslaError:
         base = tesla_fleet.NA  # the code is spent: keep the tokens on the default region rather than lose them
     with TESLA_LOCK, db() as conn:  # a refresh still in flight for the old account cannot write over this one
@@ -8995,7 +9007,7 @@ async def tesla_callback(request: Request, code: str = "", state: str = "", erro
     _cache.pop("tesla_command_scope", None)
     if len(kept) == 3 and kept[2] == "e":
         # signed in from the Powerwall step: take the account's site if it has one, and land on the step again
-        await asyncio.to_thread(energy_adopt_after_sign_in, fleet, tokens["access_token"], base)
+        energy_adopt_after_sign_in(fleet, tokens["access_token"], base)
         return RedirectResponse(f"{request.scope.get('root_path', '')}/settings/sources/tesla?signed=1#pw", status_code=303)
     return RedirectResponse(f"{request.scope.get('root_path', '')}/settings/sources/tesla?signed=1", status_code=303)
 
@@ -9008,7 +9020,7 @@ def _source(source_id: int) -> dict:
     return row
 
 
-async def source_test_do(source_id: int) -> dict:
+def source_test_do(source_id: int) -> dict:
     """Test one kept source as its Test button does: {"ok", "error"?, ...what it found}.
     404 (HTTPException) for no such source. The result is noted on the row, except a
     Lucid account's: the connector's sign-in is its test, and its report is the result."""
@@ -9019,11 +9031,11 @@ async def source_test_do(source_id: int) -> dict:
     if not row["plain"]:
         checked = {"ok": False, "error": "This source was saved with another key and cannot be read. Remove it and add it again."}
     elif row["kind"] == "teslafi":
-        checked = await asyncio.to_thread(sources.check_teslafi, row["plain"], teslafi.fetch)
+        checked = sources.check_teslafi(row["plain"], teslafi.fetch)
     elif row["kind"] == "tesla":
-        checked = await asyncio.to_thread(tesla_check)
+        checked = tesla_check()
     else:
-        checked = await asyncio.to_thread(sources.check_teslamate, row["plain"], _teslamate_connect)
+        checked = sources.check_teslamate(row["plain"], _teslamate_connect)
     with db() as conn:
         sources.noted(conn, source_id, checked["ok"], checked.get("error"))
         conn.commit()
@@ -9031,8 +9043,8 @@ async def source_test_do(source_id: int) -> dict:
 
 
 @site.post("/settings/sources/{source_id}/test")
-async def source_test(request: Request, source_id: int):
-    checked = await source_test_do(source_id)
+def source_test(request: Request, source_id: int):
+    checked = source_test_do(source_id)
     return sources_page(request, 200 if checked["ok"] else 400, tested={"id": source_id, **checked})
 
 
@@ -9070,7 +9082,7 @@ def source_cars(request: Request, source_id: int, form: FormData = Depends(poste
 
 
 @site.post("/settings/sources/move")
-async def source_move(request: Request):
+def source_move(request: Request):
     """Copy the sources in .env into the table. .env itself is not touched; the page then
     says which lines are no longer read."""
     if not VAULT.ready:
@@ -9080,14 +9092,14 @@ async def source_move(request: Request):
     ready, problems = [], []
     for vin, token in sources.env_tokens(os.environ):
         vin = vin or teslafi.vin_for_token.get(token)  # a bare token is named by the car the poller learned
-        checked = {"ok": True, "vin": vin, "name": ""} if vin else await asyncio.to_thread(sources.check_teslafi, token, teslafi.fetch)
+        checked = {"ok": True, "vin": vin, "name": ""} if vin else sources.check_teslafi(token, teslafi.fetch)
         if checked["ok"]:
             ready.append(("teslafi", checked["vin"], checked.get("name") or "", {}, token))
         else:
             problems.append(checked["error"])
     url = (os.environ.get("TESLAMATE_DB_URL") or "").strip()
     if url:
-        checked = await asyncio.to_thread(sources.check_teslamate, url, _teslamate_connect)
+        checked = sources.check_teslamate(url, _teslamate_connect)
         if checked["ok"]:
             ready.append(("teslamate", None, "TeslaMate", teslamate_config(checked["cars"]), url))
         else:
@@ -9252,7 +9264,7 @@ def ha_starter(request: Request) -> str:
 
 
 @site.get("/settings/alerts/ha/callback")
-async def ha_callback(request: Request, code: str = "", state: str = ""):
+def ha_callback(request: Request, code: str = "", state: str = ""):
     """Back from Home Assistant: the state must be ours, once, within ten minutes, and brought back by the owner
     who began it. That start was confirmed; a sign-in at Home Assistant can outlast the two minutes."""
     back = f"{request.scope.get('root_path', '')}/settings/data"
@@ -9269,10 +9281,10 @@ async def ha_callback(request: Request, code: str = "", state: str = ""):
     try:
         if not VAULT.ready:
             raise garagedoor.LinkError(f"The sign-in cannot be kept: {VAULT.problem}.")
-        body = await asyncio.to_thread(garagedoor.token_call, garagedoor._post, ha, {"grant_type": "authorization_code", "code": code, "client_id": origin + "/"})
+        body = garagedoor.token_call(garagedoor._post, ha, {"grant_type": "authorization_code", "code": code, "client_id": origin + "/"})
         if not body.get("refresh_token"):
             raise garagedoor.LinkError("Home Assistant sent no refresh token.")
-        states = await asyncio.to_thread(garagedoor.get_json, "/api/states", ha, body["access_token"])
+        states = garagedoor.get_json("/api/states", ha, body["access_token"])
         found = garagedoor.doors(states)
         with db() as conn:
             # a door already chosen stays chosen: linking again never points the site at another one
@@ -9290,8 +9302,7 @@ async def ha_callback(request: Request, code: str = "", state: str = ""):
 
 
 @site.post("/settings/alerts/ha/door")
-async def ha_door(request: Request):
-    form = await request.form()
+def ha_door(request: Request, form: FormData = Depends(posted)):
     entity = str(form.get("entity") or "")
     if garage_open_config()["mode"] == "open" and not may_change_confirming(request):
         return confirm_first(request, "alerts", "Confirm it's you, then pick the door again.")  # which door opens for a car
@@ -9370,6 +9381,7 @@ def channels_view() -> dict:
     return {
         "where": {c: "env" if c in env else "app" for c in have},
         "hints": hints,
+        "failing": recorder.failing(),
         "addable": [k for k in notify_mod.CHANNELS if k not in have],
         "fields": alertchans.FIELDS,
         "vault_ready": VAULT.ready,
@@ -9427,6 +9439,8 @@ async def channel_test(request: Request, kind: str):
     except alertchans.ChannelError as err:
         return channel_page(request, kind, False, str(err), 400, form)
     ok = await asyncio.to_thread(recorder.send, kind, "Car Command test: this channel works.", "test", conf)
+    if not typed:
+        recorder.heard(kind, ok)
     return channel_page(request, kind, ok, "Sent." if ok else "Nothing arrived: check the address and keys.", 200 if ok else 502, form)
 
 
@@ -9449,7 +9463,7 @@ def channel_remove(request: Request, kind: str):
 
 
 @site.post("/settings/alerts/ha/forget")
-async def ha_forget(request: Request):
+def ha_forget(request: Request):
     """Unlink: the refresh token is revoked in Home Assistant too, when it answers."""
     with db() as conn:
         kept, refresh = garagedoor.opened(conn, VAULT)
@@ -9459,7 +9473,7 @@ async def ha_forget(request: Request):
     garagedoor.READER.at = -1e9
     if kept and refresh:
         try:
-            await asyncio.to_thread(garagedoor._post, f"{kept['url']}/auth/revoke", data={"token": refresh}, timeout=5)
+            garagedoor._post(f"{kept['url']}/auth/revoke", data={"token": refresh}, timeout=5)
         except Exception as err:  # noqa: BLE001 - forgotten here either way; HA lists it until removed there
             LOG.warning("home assistant revoke: %s", type(err).__name__)
     return RedirectResponse(f"{request.scope.get('root_path', '')}/settings/data?saved=Home+Assistant+unlinked#ha", status_code=303)
@@ -11330,7 +11344,7 @@ def mcp_data() -> mcptools.Data:
         now=lambda: datetime.now(TZ),
         tz=TZ,
         currency=current_settings().get("currency") or "$",
-        places=lambda: [{"id": p["id"], "name": p["name"], "auto": bool(p.get("auto"))} for p in places()],
+        places=lambda vin: [{"id": p["id"], "name": p["name"], "auto": bool(p.get("auto"))} for p in places_of(vin)],
         visits=_visits_by_id,
     )
 
@@ -11452,8 +11466,8 @@ def admin_sources():
 
 
 @site.post("/api/admin/sources/{source_id}/test")
-async def admin_source_test(source_id: int):
-    checked = adminapi.tested(await source_test_do(source_id))
+def admin_source_test(source_id: int):
+    checked = adminapi.tested(source_test_do(source_id))
     return JSONResponse(checked, status_code=200 if checked["ok"] else 400)
 
 
@@ -11670,12 +11684,16 @@ def api_charges(vin: str | None = None, since: str | None = None, until: str | N
 
 def token_places(request: Request) -> list[dict]:
     """The places this caller may know of: all of them, or for a one-car token those its car has stopped at."""
+    return places_of((getattr(request.state, "token", None) or {}).get("vin"))
+
+
+def places_of(vin: str | None) -> list[dict]:
+    """Every place, or those one car has stopped at."""
     every = list(places())
-    car = (getattr(request.state, "token", None) or {}).get("vin")
-    if not car:
+    if not vin:
         return every
     stays = place_stays()
-    return [p for p in every if car in stays.get(p["id"], {}).get("by_car", {})]
+    return [p for p in every if vin in stays.get(p["id"], {}).get("by_car", {})]
 
 
 @site.get("/api/places")
@@ -11752,7 +11770,7 @@ def compose_daily_summary(car: dict, day) -> str | None:
     charging = state_rows(vin, "charging_states", "state", start_local - timedelta(days=1))
     rows = daily_breakdown(states, charging, 2, TZ, end_local.astimezone(timezone.utc))
     breakdown = next((r for r in rows if r["date"] == day), None)
-    return daily_summary_text(car["name"], day, breakdown, day_drives, day_charges, car.get("soc"), car.get("range_mi"))
+    return daily_summary_text(car["name"], day, breakdown, day_drives, day_charges, car.get("soc"), car.get("range_mi"), current_settings().get("currency") or "$")
 
 
 STATE_DDL = """
@@ -12019,7 +12037,7 @@ def finished_charge(vin: str, since: datetime) -> dict | None:
     """The kWh and cost of the charge that started about `since`, once its facts are filled: for "finished charging"."""
     with db() as conn:
         row = conn.execute(FINISHED_CHARGE_SQL, (vin, since - timedelta(minutes=10))).fetchone()
-    return {"kwh": row["kwh"], "cost": row["cost"]} if row else None
+    return {"kwh": row["kwh"], "cost": row["cost"], "cur": current_settings().get("currency") or "$"} if row else None
 
 
 # Every car's events, whichever source reads it: the recorder feeds it the connector's car, watch_cars every other.
@@ -12613,13 +12631,13 @@ async def lifespan(_app: FastAPI):
         state_set(key, str(latest["id"]))
         if not due:
             return
-        bits = [f"{latest['miles']:.1f} mi in {humanize_duration(latest['duration'])}"]
+        bits = [f"{units_mod.dist_text(latest['miles'], 1)} in {humanize_duration(latest['duration'])}"]
         if latest.get("wh_per_mi"):
-            bits.append(f"{latest['wh_per_mi']:.0f} Wh/mi")
+            bits.append(f"{units_mod.ACTIVE.per_distance(latest['wh_per_mi']):.0f} {units_mod.ACTIVE.labels['econ']}")
         if latest.get("level_start") is not None and latest.get("level_end") is not None:
             bits.append(f"{latest['level_start']:.0f}→{latest['level_end']:.0f}%")
         if latest.get("cost"):
-            bits.append(f"${latest['cost']:.2f}")
+            bits.append(f"{current_settings().get('currency') or '$'}{latest['cost']:.2f}")
         recorder.notify(f"{car['name']} drove {latest['from']} → {latest['to']}: " + ", ".join(bits) + ".", "drive_summary", car["vin"])
 
     def after_tick(car):

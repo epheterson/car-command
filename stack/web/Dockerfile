@@ -17,5 +17,6 @@ USER web
 EXPOSE 8000
 HEALTHCHECK --interval=60s --timeout=8s --start-period=20s --retries=3 CMD ["python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=6).status == 200 else 1)"]
 # app:server applies the proxy headers itself, after keeping the socket's own address for
-# the admin API's network rule; uvicorn must not rewrite it first.
-CMD ["uvicorn", "app:server", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
+# the admin API's network rule; uvicorn must not rewrite it first. No access log: addresses
+# hold VINs, and a place's coordinates, and people paste logs into bug reports.
+CMD ["uvicorn", "app:server", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-access-log"]

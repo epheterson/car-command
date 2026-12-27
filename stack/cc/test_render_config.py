@@ -109,7 +109,7 @@ def test_compose_supplies_every_placeholder_the_template_needs():
     # The database plugin's own login is made at each start by the supervisor (plugin_role.py), not compose.
     by_supervisor = {"PLUGIN_DB_USER", "PLUGIN_DB_PASSWORD"}
     assert all(n in (HERE / "supervise.py").read_text() for n in by_supervisor)
-    supplied |= by_supervisor
+    supplied |= by_supervisor | {"CC_BIND"}  # where it listens: render_config.py's own default, unless one container says
     assert needed <= supplied, f"the template needs {sorted(needed - supplied)}, which the cc service does not set"
 
 

@@ -29,8 +29,8 @@ Commands are **off** until you turn them on in **Settings › Commands**.
 | Sentry (tier 2) | yes | yes | no |
 | Sentry at home, at work; enhanced deterrence; alarm on (tier 2); alarm silent or off (tier 3) | no | yes | no |
 | Silence a Sentry alarm (tier 3) | no | yes | no |
-| Scheduled charging, scheduled departure with preconditioning, with or without off-peak charging (tier 2) | yes | scheduled charging only (connector 0.5.0): a start and a finish time, on or off, with no place; no departure timer exists in Lucid's API | no |
-| The car's schedule, read-only on Now | yes, from the stream | yes (connector 0.5.0; read from the car's own schedule once an hour and after a change) | no |
+| Scheduled charging, scheduled departure with preconditioning, with or without off-peak charging (tier 2) | yes | not yet: it needs Lucid connector 0.5.0, not released. Then scheduled charging only: a start and a finish time, on or off, with no place; no departure timer exists in Lucid's API | no |
+| The car's schedule, read-only on Now | yes, from the stream | not yet (connector 0.5.0; read from the car's own schedule once an hour and after a change) | no |
 | Unlock (tier 3) | yes | yes | if the connector offers it |
 | Open the trunk or frunk (tier 3) | yes | yes | if the connector offers it |
 | Close the trunk or frunk (tier 2) | no (by hand, or the trunk button again) | yes | if the connector offers it |

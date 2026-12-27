@@ -223,3 +223,15 @@ def test_recent_facts_use_the_newest_fifty_miles_and_leave_out_what_the_list_lea
     conn.execute("INSERT INTO cc_trip_facts (trip_id, level_start, level_end) VALUES (801, 80.0, 77.0)")
     assert facts.fill_recent_facts(conn, "V8") is None
     assert conn.execute("SELECT recent_wh_per_mi, recent_updated_at IS NOT NULL FROM cc_vehicle_facts WHERE vin = 'V8'").fetchone() == (None, True)
+
+
+def test_a_level_no_battery_has_is_passed_over(conn):
+    """A Lucid sends 255 for "not known"; the reading before it stands."""
+    conn.execute("INSERT INTO drives (id, vin) VALUES (90, 'V90')")
+    conn.execute("INSERT INTO drive_levels VALUES (90, %s, %s, 71.0), (90, %s, %s, 255.0000038)", (T0, T0, T0 + timedelta(minutes=5), T0 + timedelta(minutes=5)))
+    conn.execute("INSERT INTO charging_sessions (id, vin, session_start_date, session_end_date) VALUES (90, 'V90', %s, %s)", (T0 - timedelta(hours=1), T0 + timedelta(minutes=6)))
+    conn.execute("INSERT INTO cc_charge_facts (session_id) VALUES (90)")
+    conn.execute("INSERT INTO drive_ranges VALUES (90, %s, %s, 220.1)", (T0, T0))
+    conn.execute(facts.CHARGE_POINT_SQL, ("V90", 300))
+    full = conn.execute("SELECT to_jsonb(f) FROM cc_charge_facts f WHERE session_id = 90").fetchone()[0]
+    assert any(type(v) in (int, float) and abs(v - 310) < 0.1 for v in full.values()), {k: v for k, v in full.items() if v is not None}

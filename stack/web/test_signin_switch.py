@@ -483,6 +483,8 @@ def test_the_setup_code_can_be_printed_for_make_setup_code(monkeypatch):
     assert setup_code.code(Conn()) == auth.setup_code("pinned")
     monkeypatch.delenv("CC_SECRET")
     monkeypatch.setattr(auth, "store_get", lambda conn, key: None)
+    assert setup_code.code(Conn()) == "", "no key yet: the site has not started"
+    monkeypatch.setattr(auth, "store_get", lambda conn, key: "hashed" if key == "password" else secret)
     assert setup_code.code(Conn()) is None
     root = Path(__file__).resolve().parents[2]
     assert "setup-code:" in (root / "Makefile").read_text() and "setup_code.py" in (Path(__file__).parent / "Dockerfile").read_text()
@@ -577,3 +579,29 @@ def test_every_sign_in_switch_alert_reads_as_a_sentence():
     whats = re.findall(r'switch_alert\(request, f?"([^"]+)"\)', src)
     assert whats and all(w.startswith(("turned ", "set to ")) for w in whats), whats
     assert 'f"Sign-in was {what} from' in src
+
+
+def test_the_setup_code_waits_for_a_site_that_is_still_starting(monkeypatch, capsys):
+    import contextlib
+
+    import psycopg
+
+    import setup_code
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://none")
+    answers = iter([psycopg.OperationalError("starting"), "", "ABCD"])
+
+    def code(_conn):
+        got = next(answers)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    monkeypatch.setattr(setup_code, "code", code)
+    slept = []
+    assert setup_code.main(connect=lambda *a, **k: contextlib.nullcontext(), clock=lambda: 0.0, sleep=slept.append) == 0
+    assert capsys.readouterr().out == "ABCD\n" and len(slept) == 2
+    monkeypatch.setattr(setup_code, "code", lambda _conn: "")
+    ticks = iter([0.0, 60.0, 121.0])
+    assert setup_code.main(connect=lambda *a, **k: contextlib.nullcontext(), clock=lambda: next(ticks), sleep=slept.append) == 1
+    assert "not started" in capsys.readouterr().err

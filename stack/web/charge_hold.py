@@ -141,12 +141,13 @@ def step(car: dict, mem: Memory, now: datetime, cfg: dict) -> Step:
             return out
         m.since = m.since or now.isoformat()
         if m.held:
-            # Charging after our stop was accepted: the owner started it again. Hands off.
-            m.let_go = True
+            # Charging after the stop took: the owner started it again. Hands off. Until the car has been seen
+            # stopped, "charging" may be a reading from before our stop, so it gets the grace first.
+            m.let_go = m.stopped or _age(now, m.held) >= GRACE
             return out
         if not m.night and _age(now, m.since) < GRACE:
             return out  # a charge running since before the hours (stop_running) has had its warning
-        m.held, m.tries, m.since, m.night = now.isoformat(), 0, None, False
+        m.held, m.stopped, m.tries, m.since, m.night = now.isoformat(), False, 0, None, False
         out.action = "stop"
         out.say = f"Paused {name} charging at home ({_hm(now.time())}). It starts again at {_hm(end)}. Start it yourself and Car Command leaves it alone until then."
         return out

@@ -223,3 +223,12 @@ def test_no_warning_away_from_home_or_when_not_charging():
 def test_the_switch_is_kept_in_the_rule():
     assert ch.rule_for({"V": {"from": "15:00", "stop_running": True}}, "V") == {"from": "15:00", "until": "00:00", "stop_running": True}
     assert "stop_running" not in ch.rule_for({"V": {}}, "V")
+
+
+def test_a_stale_charging_reading_after_our_stop_is_not_the_owner():
+    steps = run([(at(20), car()), (at(20, 10), car()), (at(20, 11), car()), (at(20, 12), car("Plugged")), (at(0, 1, 12), car("Plugged"))])
+    assert [s.action for s in steps] == [None, "stop", None, None, "start"]
+    again = run([(at(20), car()), (at(20, 10), car()), (at(20, 12), car("Plugged")), (at(20, 13), car()), (at(20, 20), car("Plugged")), (at(0, 1, 12), car("Plugged"))])
+    assert [s.action for s in again][-1] is None and again[3].memory.let_go, "started again by hand: left alone"
+    never = run([(at(20), car()), (at(20, 10), car()), (at(20, 20), car())])
+    assert never[-1].memory.let_go, "still charging after the grace: someone wants it to"

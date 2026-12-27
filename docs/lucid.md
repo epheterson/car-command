@@ -6,6 +6,8 @@ Car Command reads a Lucid through [CarConnectivity-connector-lucid](https://gith
 
 The Gravity, tested here daily on a 2026 car. A Gravity gets no release notes for a waiting software update.
 
+The Air uses the same connector and is untested. If you have one, [say how it goes](https://github.com/epheterson/car-command/issues).
+
 ## Connect
 
 **Settings › Cars and sources › Add a source › Lucid**: your Lucid e-mail and password, once. No file and no restart. Without the site, `make lucid-login` asks in a terminal and writes `stack/secrets/lucid-token.json` (mode 600).
@@ -37,6 +39,7 @@ A poll never asks the car to wake: the connector sends a wake only as a command,
 ## Revoke
 
 - **In Car Command:** Settings › Cars and sources, remove the Lucid source. Its row, with the sealed token, is deleted from the database. With a token file, empty `stack/secrets/lucid-token.json` and restart the connector (`docker compose -f stack/docker-compose.yml up -d --no-deps cc`).
+- **At Lucid:** removing the source forgets the token here but does not cancel it. Changing your Lucid password does.
 - **Backups:** a dump holds the sealed token, and the key is not in it ([backups](install.md#backups)).
 
 ## Troubleshooting

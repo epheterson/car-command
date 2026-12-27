@@ -179,9 +179,9 @@ def fill_trip_facts(conn, vin: str) -> int:
         LEFT JOIN LATERAL (SELECT r.range FROM drive_ranges r
                            WHERE r.drive_id = dv.id AND r.first_date <= t.destination_date ORDER BY r.first_date DESC LIMIT 1) re ON TRUE
         LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l
-                           WHERE l.drive_id = dv.id AND l.first_date <= t.start_date ORDER BY l.first_date DESC LIMIT 1) ls ON TRUE
+                           WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date <= t.start_date ORDER BY l.first_date DESC LIMIT 1) ls ON TRUE
         LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l
-                           WHERE l.drive_id = dv.id AND l.first_date <= t.destination_date ORDER BY l.first_date DESC LIMIT 1) le ON TRUE
+                           WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date <= t.destination_date ORDER BY l.first_date DESC LIMIT 1) le ON TRUE
         LEFT JOIN LATERAL (SELECT o.outside_temperature FROM outside_temperatures o
                            WHERE o.vin = t.vin AND o.first_date <= t.start_date AND o.last_date >= t.start_date - interval '6 hours'
                            ORDER BY o.first_date DESC LIMIT 1) tp ON TRUE
@@ -359,7 +359,7 @@ CHARGE_POINT_SQL = """
                 (SELECT p.odometer FROM cc_positions p WHERE p.vin = c.vin AND p.at <= c.session_start_date AND p.odometer IS NOT NULL ORDER BY p.at DESC LIMIT 1),
                 -1)
         FROM todo JOIN charging_sessions c ON c.id = todo.session_id JOIN drives d ON d.vin = c.vin
-        LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l WHERE l.drive_id = d.id AND l.first_date <= c.session_end_date ORDER BY l.first_date DESC LIMIT 1) le ON TRUE
+        LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = d.id AND l.first_date <= c.session_end_date ORDER BY l.first_date DESC LIMIT 1) le ON TRUE
         LEFT JOIN LATERAL (SELECT r.range FROM drive_ranges r WHERE r.drive_id = d.id AND r.first_date <= c.session_end_date ORDER BY r.first_date DESC LIMIT 1) re ON TRUE
         WHERE f.session_id = todo.session_id"""
 
@@ -990,6 +990,9 @@ def fill_charge_facts(
                -- is first read minutes in (one 24 to 78 charge stored 0.1 of its 36 kWh);
                -- converges, as the stored figure becomes the meter's
                OR COALESCE(c.real_charged, m.kwh) > COALESCE(f.kwh, 0) + 0.05
+               -- a car with no meter whose charge went on after the facts were taken (paused and
+               -- resumed under one session); converges, as looking stores the time of the look
+               OR (c.real_charged IS NULL AND m.kwh IS NULL AND est.kwh IS NOT NULL AND f.computed_at < c.session_end_date)
                -- a fast charge with no price yet, once a rate for its network exists to price
                -- it at; converges as each gets a cost
                OR (f.cost IS NULL AND NOT f.at_home AND c.charging_type = 'DC' AND COALESCE(f.kwh, 0) > 0
@@ -1264,8 +1267,8 @@ STALE_TRIPS_SQL = """
         JOIN drives dv ON dv.vin = t.vin
         LEFT JOIN LATERAL (SELECT r.range FROM drive_ranges r WHERE r.drive_id = dv.id AND r.first_date <= t.start_date ORDER BY r.first_date DESC LIMIT 1) rs ON TRUE
         LEFT JOIN LATERAL (SELECT r.range FROM drive_ranges r WHERE r.drive_id = dv.id AND r.first_date <= t.destination_date ORDER BY r.first_date DESC LIMIT 1) re ON TRUE
-        LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l WHERE l.drive_id = dv.id AND l.first_date <= t.start_date ORDER BY l.first_date DESC LIMIT 1) ls ON TRUE
-        LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l WHERE l.drive_id = dv.id AND l.first_date <= t.destination_date ORDER BY l.first_date DESC LIMIT 1) le ON TRUE
+        LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date <= t.start_date ORDER BY l.first_date DESC LIMIT 1) ls ON TRUE
+        LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date <= t.destination_date ORDER BY l.first_date DESC LIMIT 1) le ON TRUE
         ORDER BY t.id"""
 
 STALE_CHARGES_SQL = """

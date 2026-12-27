@@ -22,7 +22,7 @@ def main(argv: list[str]) -> int:
     template_path, output_path = Path(argv[1]), Path(argv[2])
     template = Template(template_path.read_text())
     try:
-        rendered = template.substitute(os.environ)
+        rendered = template.substitute({"CC_BIND": "0.0.0.0", **os.environ})  # one container sets it to loopback
     except KeyError as missing:
         print(f"render_config: missing environment variable {missing.args[0]}", file=sys.stderr)
         return 2

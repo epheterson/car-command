@@ -73,7 +73,7 @@ docker exec carcommand cat /data/secrets/CC_SECRET_KEY > carcommand.key   # keep
 
 The dump is a `pg_dump` in custom format, the same as `make backup`. The key is not in it: without the key, sources kept in the app have to be entered again.
 
-To restore, stop the container, restore into its volume with the image, and start it:
+To restore, stop the container, restore into its volume with the image, and start it. Use the `-v` you run it with: a folder, if your data is in one.
 
 ```sh
 docker stop carcommand
@@ -84,6 +84,8 @@ docker start carcommand
 The restore runs in one transaction, so a failed one leaves the database as it was. It refuses a volume that already holds drives, places, settings or a password; `restore --force` replaces them. Pass the dump's key with `-e CC_SECRET_KEY=...`: a new volume takes it, and a volume with a different key refuses unless forced.
 
 ### Upgrades
+
+Use the `-v`, `-p` and any `-e` or `--env-file` you first ran it with. If your data is in a folder (the Synology and Unraid notes below), that folder goes in place of the volume, for example `-v /volume1/docker/carcommand:/data`; with a different `-v` it starts empty, and your history is still in the old place.
 
 ```sh
 docker pull ghcr.io/epheterson/car-command
@@ -217,6 +219,8 @@ On plain http (`http://box:3044`) the sign-in cookie and any password cross the 
 
 ## On your phone
 
+At home, open `http://<host>:3044`; nothing needs to be opened on your router. Do not forward a port to it: that puts the site on the internet over plain http.
+
 Car Command is a web app, not a store app. One way to reach it from anywhere, with https and without opening a port at home:
 
 1. Install Tailscale on the host and on your phone, signed in to the same tailnet. In Tailscale's admin console, turn on MagicDNS and HTTPS certificates.
@@ -229,6 +233,7 @@ That address is https at a name, so passkeys work, and the commands that open th
 ## Behind a reverse proxy
 
 - The proxy must set `X-Forwarded-For` to the client's address (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`; Caddy and Traefik do it themselves). nginx's default `proxy_pass`, a TCP or stream proxy, `ssh -R` and frp add nothing, and then the site sees every visitor as the proxy's own address: during the first hour a request from the internet could look like a home device ([Signing in](#signing-in)), an admin token would be accepted from the internet because the proxy's address is on the LAN ([Admin tokens](api.md#admin-tokens)), every visitor would share one sign-in throttle, and alerts and the admin call log would name the proxy.
+- Name the proxy in `CC_TRUSTED_PROXIES`, a comma-separated list of addresses such as `172.18.0.5` (the address the site sees it come from), and recreate the site. Name the proxy alone, not its whole network: a Docker network includes the gateway other visitors can arrive from. Wrong passwords then count against each visitor. Without it the header is not believed for that, since anyone can write one, and everyone behind the proxy shares one limit; Settings › Sign-in and API shows the address to name. The addresses in `CC_ACCESS_PROXY` count as named.
 - The site answers at `/`, `/carcommand` or `/cc`, with the prefix left on the path. Any other prefix breaks its links.
 - Live updates (`/stream` and `/api/stream`) are server-sent events; the proxy must not buffer them.
 - Keep the published port off the internet: `CC_PORT=127.0.0.1:3044` (one container: `-p 127.0.0.1:3044:3044`) when the proxy runs on the same host.
@@ -304,6 +309,8 @@ Or set `CC_PASSWORD` and recreate the site; it replaces the stored password. Und
 make backup                                    # a dump in ./backups, safe while everything runs
 make restore FILE=backups/carcommand-....dump
 ```
+
+Keep a copy of `stack/.env` beside the dump, safely: its `CC_SECRET_KEY` opens the sources kept in the app, and is not in the dump.
 
 `make backup` writes a `pg_dump` in custom format under a temporary name, renames it when complete, and reads it back with `pg_restore -l`. It restores into a different Postgres version on another machine.
 

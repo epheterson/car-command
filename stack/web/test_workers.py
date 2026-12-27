@@ -124,6 +124,44 @@ def test_every_connector_car_gets_its_own_positions_and_record():
     assert r.pace() == 60
 
 
+def test_the_garage_hears_of_every_connector_car():
+    heard = []
+    cars = {"V1": dict(CAR, status="Idle"), "V2": dict(CAR, vin="V2", name="Bravo")}
+    r = rec.Recorder(fetch_live=lambda vin="V1": cars[vin], connect=lambda: Conn([]), webhook_url="")
+    r.other_vins = lambda first: [v for v in cars if v != first]
+    r.on_fix = lambda car: heard.append(car["vin"])
+    r.tick()
+    assert heard == ["V1", "V2"], "the opener's car can be the second one"
+
+
+def test_a_channel_that_stops_taking_alerts_is_told_on_the_others_once(monkeypatch):
+    sent, up = [], [False]
+    monkeypatch.setattr(rec, "send_discord", lambda url, text: sent.append(text) or True)
+    monkeypatch.setattr(rec, "send_webhook", lambda url, token, text, kind="other", fields=None: up[0])
+    r = rec.Recorder(fetch_live=lambda: CAR, connect=None, webhook_url="https://example.invalid/hook")
+    r.hook = ("https://example.invalid/alert", None)
+    r.routes = {"driving": {"webhook"}}
+    r.notify("one", "driving")
+    assert sent == [] and r.failing() == set(), "once can be a blip"
+    for text in ("two", "three", "four"):
+        r.notify(text, "driving")
+    assert sent == ["Alerts are not getting through on Webhook. Check it in Settings › Alerts."] and r.failing() == {"webhook"}
+    up[0] = True
+    r.notify("five", "driving")
+    assert sent[1:] == ["Alerts are getting through on Webhook again."] and r.failing() == set()
+
+
+def test_with_every_channel_dead_nothing_goes_round_in_circles(monkeypatch):
+    tried = []
+    monkeypatch.setattr(rec, "send_discord", lambda url, text: tried.append(text) or False)
+    monkeypatch.setattr(rec, "send_webhook", lambda url, token, text, kind="other", fields=None: tried.append(text) or False)
+    r = rec.Recorder(fetch_live=lambda: CAR, connect=None, webhook_url="https://example.invalid/hook")
+    r.hook = ("https://example.invalid/alert", None)
+    for _ in range(5):
+        r.notify("x", "driving")
+    assert r.failing() == {"discord", "webhook"} and len(tried) <= 12
+
+
 def test_a_dead_database_is_named_and_the_connector_is_not_blamed():
     sent, now, up = [], [T], [False]
 
@@ -205,10 +243,13 @@ def test_places_are_read_once_until_one_is_edited(monkeypatch):
     assert len(reads) == 2
 
 
+THREADED = ("service_files_add", "password_change", "source_add", "tesla_callback", "source_test", "source_move", "ha_callback", "ha_door", "ha_forget", "admin_source_test")
+
+
 def test_form_routes_that_query_the_database_run_off_the_event_loop():
     import inspect
 
     import app
 
-    for name in ("charge_by_hand", "drive_by_hand", "software_add", "tread_add", "settings_save", "car_rename", "source_remove", "channel_add", "channel_remove"):
+    for name in ("charge_by_hand", "drive_by_hand", "software_add", "tread_add", "settings_save", "car_rename", "source_remove", "channel_add", "channel_remove", *THREADED):
         assert not inspect.iscoroutinefunction(getattr(app, name)), name

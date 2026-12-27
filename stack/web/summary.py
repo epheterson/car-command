@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 
+import units
+
 
 def _n(x, nd=0):
     return "?" if x is None else f"{x:,.{nd}f}"
 
 
-def daily_summary_text(name: str, day: date, breakdown: dict | None, drives: list[dict], charges: list[dict], soc_now: float | None, range_now: float | None) -> str | None:
+def daily_summary_text(name: str, day: date, breakdown: dict | None, drives: list[dict], charges: list[dict], soc_now: float | None, range_now: float | None, cur: str = "$") -> str | None:
     """None when the day left nothing to report: no drive, no charge, no sleep record."""
     if not drives and not charges and not (breakdown and breakdown.get("known_h", 0) > 0):
         return None
@@ -19,14 +21,14 @@ def daily_summary_text(name: str, day: date, breakdown: dict | None, drives: lis
         mins = sum((d["duration"].total_seconds() / 60) for d in drives if d.get("duration"))
         used = [d for d in drives if d.get("level_start") is not None and d.get("level_end") is not None]
         drop = sum(d["level_start"] - d["level_end"] for d in used)
-        lines.append(f"- {len(drives)} drive{'s' if len(drives) != 1 else ''}, {_n(miles, 1)} mi in {_n(mins)} min" + (f", {_n(drop)}% of battery." if used else "."))
+        lines.append(f"- {len(drives)} drive{'s' if len(drives) != 1 else ''}, {units.dist_text(miles, 1)} in {_n(mins)} min" + (f", {_n(drop)}% of battery." if used else "."))
     else:
         lines.append("- No drives.")
     if charges:
         kwh = sum(c.get("kwh") or 0 for c in charges)
         cost = sum(c.get("cost") or 0 for c in charges)
         gained = sum(c.get("gained") or 0 for c in charges)
-        lines.append(f"- {len(charges)} charge{'s' if len(charges) != 1 else ''}: +{_n(gained)}%, {_n(kwh, 1)} kWh" + (f", ${_n(cost, 2)} at home." if cost else "."))
+        lines.append(f"- {len(charges)} charge{'s' if len(charges) != 1 else ''}: +{_n(gained)}%, {_n(kwh, 1)} kWh" + (f", {cur}{_n(cost, 2)}." if cost else "."))
     else:
         lines.append("- No charging.")
     if breakdown and breakdown.get("known_h", 0) > 0:
@@ -35,7 +37,7 @@ def daily_summary_text(name: str, day: date, breakdown: dict | None, drives: lis
             f"- Asleep {_n(breakdown['asleep_pct'])}% of the day ({_n(h['sleeping'], 1)} h), idle awake {_n(h['idle'], 1)} h, {breakdown['wakeups']} wake-up{'s' if breakdown['wakeups'] != 1 else ''}."
         )
     if soc_now is not None:
-        lines.append(f"- Now {_n(soc_now)}%" + (f" and {_n(range_now)} mi." if range_now is not None else "."))
+        lines.append(f"- Now {_n(soc_now)}%" + (f" and {units.dist_text(range_now)}." if range_now is not None else "."))
     return "\n".join(lines)
 
 

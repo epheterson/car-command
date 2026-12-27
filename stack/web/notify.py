@@ -15,6 +15,7 @@ import urllib.request
 
 import identity
 import reach
+import units
 from lucidfields import REMIND_DAYS
 from places import car_at_home
 
@@ -50,10 +51,12 @@ def event_kinds(prev: dict | None, now: dict) -> list[tuple[str, str]]:
         ]
         out.append(("charge_start", f"{name} started charging at {where}: {', '.join(said)}."))
     if ps == "Charging" and ns != "Charging":
-        out.append(("charge_done", f"{name} finished charging at {where}: {_n(now.get('soc'))}%, {_n(now.get('range_mi'))} mi of range."))
+        out.append(("charge_done", f"{name} finished charging at {where}: {_n(now.get('soc'))}%, {units.dist_text(now.get('range_mi'))} of range."))
     if ps == "Driving" and ns != "Driving":
         miles = (now.get("odometer_mi") or 0) - (prev.get("odometer_mi") or 0)
-        out.append(("parked", f"{name} parked at {where}: {_n(now.get('soc'))}%, {_n(now.get('range_mi'))} mi left" + (f", {_n(miles, 1)} mi since it last woke." if miles > 0.2 else ".")))
+        out.append(
+            ("parked", f"{name} parked at {where}: {_n(now.get('soc'))}%, {units.dist_text(now.get('range_mi'))} left" + (f", {units.dist_text(miles, 1)} since it last woke." if miles > 0.2 else "."))
+        )
     if ps != "Driving" and ns == "Driving":
         out.append(("driving", f"{name} is driving, leaving {prev.get('place') or prev.get('address') or 'an unnamed spot'} at {_n(now.get('soc'))}%."))
 
@@ -63,7 +66,7 @@ def event_kinds(prev: dict | None, now: dict) -> list[tuple[str, str]]:
 
     soc_prev, soc_now = prev.get("soc"), now.get("soc")
     if soc_prev is not None and soc_now is not None and soc_prev >= LOW_BATTERY_PCT > soc_now:
-        out.append(("low_battery", f"{name} is down to {_n(soc_now)}% ({_n(now.get('range_mi'))} mi)."))
+        out.append(("low_battery", f"{name} is down to {_n(soc_now)}% ({units.dist_text(now.get('range_mi'))})."))
 
     # `is False`, not falsy. These fields are tri-state: None means the car has not said,
     # and a car that has stopped answering is not a car that has been left open. Reading
@@ -390,14 +393,14 @@ def read_in(at, start: str | None, now: datetime, slack: timedelta = timedelta(m
     return datetime.fromisoformat(start) - slack <= at <= now + slack
 
 
-def charge_done_text(name: str, where: str, start: float | None, end: float | None, target: float | None, kwh: float | None, cost: float | None) -> str:
+def charge_done_text(name: str, where: str, start: float | None, end: float | None, target: float | None, kwh: float | None, cost: float | None, cur: str = "$") -> str:
     """Charge finished: from→to, the kWh and the cost when known. Below its limit it stopped rather than finished."""
     stopped = end is not None and target is not None and end < target - 2
     bits = [f"{_n(start)}→{_n(end)}%" if start is not None else f"{_n(end)}%"]
     if kwh is not None:
         bits.append(f"{_n(kwh, 1)} kWh")
     if cost is not None:
-        bits.append(f"${cost:,.2f}")
+        bits.append(f"{cur}{cost:,.2f}")
     if stopped:
         bits.append(f"limit {_n(target)}%")
     return f"{name} {'stopped' if stopped else 'finished'} charging at {where}: {', '.join(bits)}."
@@ -496,7 +499,7 @@ class Watcher:
             armed = round(p["soc"]) >= LOW_BATTERY_PCT
         if soc is not None:
             if prev is not None and armed and round(soc) < LOW_BATTERY_PCT:
-                out.append(("low_battery", f"{name} is down to {_n(soc)}% ({_n(car.get('range_mi'))} mi)."))
+                out.append(("low_battery", f"{name} is down to {_n(soc)}% ({units.dist_text(car.get('range_mi'))})."))
                 armed = False
             elif round(soc) >= LOW_BATTERY_PCT + LOW_REARM or (prev is None and round(soc) >= LOW_BATTERY_PCT):
                 armed = True
@@ -532,7 +535,7 @@ class Watcher:
             return True
         found = self._done_facts(vin, kept)
         if found.get("kwh") is not None:
-            d["kwh"], d["cost"] = found["kwh"], found.get("cost")
+            d["kwh"], d["cost"], d["cur"] = found["kwh"], found.get("cost"), found.get("cur")
             return True
         return False
 
@@ -540,9 +543,9 @@ class Watcher:
         d = kept["done"]
         if d.get("cost") is None:
             found = self._done_facts(vin, kept)
-            d["cost"] = found.get("cost")
+            d["cost"], d["cur"] = found.get("cost"), found.get("cur")
             d["kwh"] = d.get("kwh") if d.get("kwh") is not None else found.get("kwh")
-        return charge_done_text(d["name"], d["where"], kept.get("charge_from"), d["end"], d["target"], d.get("kwh"), d.get("cost"))
+        return charge_done_text(d["name"], d["where"], kept.get("charge_from"), d["end"], d["target"], d.get("kwh"), d.get("cost"), d.get("cur") or "$")
 
 
 def plug_in_reminder(car: dict, now_local: datetime, last_sent: date | None, at: time = PLUG_REMINDER_AT, below: float = PLUG_REMINDER_BELOW_PCT) -> str | None:

@@ -659,6 +659,18 @@ def on_own_network(ip) -> bool:
     return any(ip.version == net.version and ip in net for net in own_networks())
 
 
+def home_name(host: str | None) -> bool:
+    """Whether a Host header is one a home device types: an address, a bare name, or a home-only ending. A page
+    out on the internet can point its own name at this machine (DNS rebinding), and that name shows up here."""
+    name = str(host or "").strip().lower()
+    name = name[1:].partition("]")[0] if name.startswith("[") else name.partition(":")[0]
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return "." not in name or name.endswith((".local", ".lan", ".home", ".internal", ".home.arpa"))
+
+
 def setup_keyless_why(peer: str | None, headers, own: list | None = None, first_start: float | None = None, now: float | None = None) -> str:
     """'yes' when the first password may be chosen without the setup code, 'expired' when only the first hour has
     run out for a device that would otherwise qualify, else 'no'. The request must have reached the site directly (no
@@ -667,6 +679,8 @@ def setup_keyless_why(peer: str | None, headers, own: list | None = None, first_
     connection arrives from the compose network's gateway, and a neighbouring container is in the same subnet, so
     there the code is always needed. The hour bounds the proxies that add no header (nginx proxy_pass by default,
     TCP proxies, ssh -R), which would otherwise make the internet look like a home device."""
+    if not home_name(headers.get("host")):
+        return "no"
     if proxied(headers) or os.environ.get("KUBERNETES_SERVICE_HOST"):
         # In Kubernetes a NodePort's SNAT makes the internet look like the node's own address: no network is home.
         return "no"
@@ -720,10 +734,20 @@ def throttle_key(headers, peer: str | None) -> str:
     return hops[0][:64]
 
 
-def sign_in_key(headers, peer: str | None) -> str:
-    """The sign-in throttle's key: the address a client cannot forge (throttle_key), an IPv6
-    one as its /64."""
-    return client_prefix(throttle_key(headers, peer))
+def sign_in_key(headers, peer: str | None, proxies=()) -> str:
+    """The sign-in throttle's key, an IPv6 address as its /64: the connection's own address, unless it is one of
+    `proxies`. Then X-Forwarded-For is read backwards to the first hop that is not. From anywhere else that header is the
+    client's own words, a new address for every guess; being on the home network proves nothing (behind Docker
+    Desktop everyone is)."""
+    if not peer:
+        return "?"
+    hops = [h.strip() for h in ((headers.get("x-forwarded-for") if headers is not None else None) or "").split(",") if h.strip()] + [peer]
+    return client_prefix(next((h for h in reversed(hops) if not _within(h, proxies)), hops[0])[:64])
+
+
+def unnamed_proxy(headers, peer: str | None, proxies=()) -> str | None:
+    """The address a request with X-Forwarded-For came from, when it is not a proxy the owner has named."""
+    return peer[:64] if peer and headers.get("x-forwarded-for") and not _within(peer, proxies) else None
 
 
 def client_prefix(address: str) -> str:

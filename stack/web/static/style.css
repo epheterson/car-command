@@ -38,7 +38,7 @@ h2 .win { display:inline-flex; gap:12px; } h2 .win a { color:var(--muted); text-
 .where { margin:0; }
 .ribbon { display:flex; height:22px; border-radius:6px; overflow:hidden; background:var(--rule); }
 .seg { display:block; height:100%; } .seg.sleeping { background:var(--sleeping); } .seg.idle { background:var(--idle); } .seg.caron { background:var(--caron); } .seg.driving { background:var(--driving); } .seg.charging { background:var(--charging); } .seg.unknown { background:transparent; }
-.legend { font-size:13px; margin:8px 0 0; } .key { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 6px 0 14px; vertical-align:middle; }
+.legend { font-size:13px; margin:8px 0 0; } .legend .kw { white-space:nowrap; } .key { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 6px 0 14px; vertical-align:middle; }
 .key.sleeping { background:var(--sleeping); } .key.idle { background:var(--idle); } .key.caron { background:var(--caron); } .key.driving { background:var(--driving); } .key.charging { background:var(--charging); }
 .spark { width:100%; height:80px; display:block; background:var(--panel); border:1px solid var(--rule); border-radius:6px; }
 .spark polyline { fill:none; stroke:var(--gold); stroke-width:2; vector-effect:non-scaling-stroke; }
@@ -1965,7 +1965,7 @@ progress.imp { width:min(16em, 100%); height:6px; accent-color:var(--ink); }
 .offer form { display:flex; gap:8px; margin:0; }
 .token-row { display:flex; gap:var(--s2); align-items:center; flex-wrap:wrap; } .token-row .token { min-width:0; overflow-wrap:anywhere; }
 .kind-says > [data-k] { display:none; } .set-p:has(input[name=kind][value=read]:checked) .kind-says [data-k=read], .set-p:has(input[name=kind][value=status]:checked) .kind-says [data-k=status], .set-p:has(input[name=kind][value=control]:checked) .kind-says [data-k=control], .set-p:has(input[name=kind][value=mcp]:checked) .kind-says [data-k=mcp], .set-p:has(input[name=kind][value=admin]:checked) .kind-says [data-k=admin] { display:block; }
-.howto { margin:0; padding-left:var(--s5); display:grid; gap:var(--s2); font-size:var(--t-body); }
+.howto { margin:0; padding-left:var(--s5); display:grid; grid-template-columns:minmax(0, 1fr); gap:var(--s2); font-size:var(--t-body); overflow-wrap:anywhere; }
 .howto b { font-weight:600; margin-right:var(--s1); }
 .tzpick { display:grid; gap:var(--s2); min-width:0; width:100%; }
 .tzpick select { width:100%; min-width:0; }

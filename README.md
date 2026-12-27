@@ -72,7 +72,7 @@ docker exec carcommand carcommand web python3 setup_code.py
 1. The second line prints the setup code. Docker Desktop (Mac, Windows) always asks for it; on Linux it is skipped from your home network in the first hour, and never hurts.
 2. Open `http://<host>:3044`, choose a password with the code, and add your cars under **Settings › Cars and sources**.
 
-Everything lives in the `carcommand` volume. It is a web app, not a store app: [reach it from your phone and add it to the Home Screen](docs/install.md#on-your-phone). [Docker Compose, platforms (Synology, Unraid, Proxmox, Raspberry Pi), backups and upgrades](docs/install.md) · [Troubleshooting](docs/troubleshooting.md)
+Everything lives in the `carcommand` volume. No port forwarding is needed, at home or away. It is a web app, not a store app: [reach it from your phone and add it to the Home Screen](docs/install.md#on-your-phone). [Docker Compose, platforms (Synology, Unraid, Proxmox, Raspberry Pi), backups and upgrades](docs/install.md) · [Troubleshooting](docs/troubleshooting.md)
 
 **Do I need a server?** There is no hosted version. It runs on a machine of yours that stays on: a NAS, a mini PC, a Mac mini, a Raspberry Pi, or a small VPS with 1 GB of memory (it uses about 650 MB). A laptop that sleeps leaves gaps: Lucid and direct Tesla have nothing to fill them from afterwards.
 
@@ -91,7 +91,7 @@ The easy Tesla path is the TeslaFi or TeslaMate you already run. Direct is a [ch
 
 ## Limits
 
-- **Tested on a Lucid Gravity and Teslas only.** Other brands are untested.
+- **Tested on a Lucid Gravity and Teslas only.** A Lucid Air uses the same connector but is untested, as are other brands. Reports are welcome.
 - **Lucid history starts the day you connect.** There is nothing to import.
 - **Tesla direct** needs your own developer app with a card on file, a hostname you control on HTTPS, and a key on each car. Tesla bills per use: [roughly $2 to $3 a car a month](docs/costs.md#tesla-fleet-api), inside Tesla's monthly credit for two cars. The live stream runs under Docker Compose only for now.
 
@@ -106,6 +106,8 @@ Your cars' data stays in your own database. What leaves your machine:
 | OpenStreetMap Nominatim | a new stop's position, to about 100 m | place names on (or name places locally with [local maps](docs/maps.md)) |
 | Open-Meteo | a drive's start, to about 1 km, and its date | weather on |
 | OpenEI | the utility you pick | finding your rate plan |
+| GitHub | nothing about you: it downloads regional energy prices | when the ones it came with are old or lack your region |
+| Esri, AWS | the satellite tiles you view; elevation squares along your drives | only if you turn them on |
 | Your MQTT broker, alert service | car state, alerts | when you set them up |
 
 ## Documentation

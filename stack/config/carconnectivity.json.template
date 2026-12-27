@@ -14,7 +14,7 @@
             {
                 "type": "webui",
                 "config": {
-                    "host": "0.0.0.0",
+                    "host": "${CC_BIND}",
                     "port": 4000,
                     "username": "${WEBUI_USER}",
                     "password": "${WEBUI_PASSWORD}",
@@ -24,7 +24,7 @@
             {
                 "type": "restapi",
                 "config": {
-                    "host": "0.0.0.0",
+                    "host": "${CC_BIND}",
                     "port": 40000,
                     "username": "${REST_USER}",
                     "password": "${REST_PASSWORD}",

@@ -75,6 +75,17 @@ def use_units(metric: bool) -> None:
     ACTIVE.metric = bool(metric)
 
 
+def dist_text(mi: float | None, nd: int = 0) -> str:
+    """A distance in words for a message, in the system Settings picked: "212 mi", "341 km"."""
+    x = ACTIVE.distance(mi)
+    return f"{'?' if x is None else format(x, f',.{nd}f')} {ACTIVE.labels['dist']}"
+
+
+def _span_s(a: datetime, b: datetime) -> float:
+    """Seconds really passed from a to b. Subtracting two local times ignores a clock change between them."""
+    return b.timestamp() - a.timestamp()
+
+
 MM_PER_32ND = 25.4 / 32
 
 
@@ -142,7 +153,7 @@ def ribbon_segments(
     vehicle state says. Each returned segment carries its width as a fraction
     of the window so a template can lay it out without doing arithmetic.
     """
-    total = (end - start).total_seconds()
+    total = _span_s(start, end)
     if total <= 0:
         return []
     cuts = {start, end}
@@ -169,7 +180,7 @@ def ribbon_segments(
     segments: list[dict] = []
     for a, b in zip(points, points[1:]):
         label = label_at(a)
-        width = (b - a).total_seconds() / total
+        width = _span_s(a, b) / total
         if segments and segments[-1]["label"] == label:
             segments[-1]["width"] += width
             segments[-1]["end"] = b
@@ -239,7 +250,7 @@ def days_between(states: list[tuple[datetime, datetime, str]], charging: list[tu
             break
         day_end = min(day_start + timedelta(days=1), local_now)
         segs = ribbon_segments(states, charging, day_start, day_end, car_on)
-        span_h = (day_end - day_start).total_seconds() / 3600
+        span_h = _span_s(day_start, day_end) / 3600
         hours = {"sleeping": 0.0, "idle": 0.0, "driving": 0.0, "charging": 0.0, "unknown": 0.0}
         wakeups = 0
         prev = None

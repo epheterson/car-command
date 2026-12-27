@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS cc_alert_log (
 CREATE INDEX IF NOT EXISTS cc_alert_log_at ON cc_alert_log (at DESC);
 """
 LOG_DAYS = 90
+DEAD_AFTER = 2  # alerts in a row a channel did not take: once can be a blip
 STALLED_S = 300  # no tick for this long and the recorder is stuck (health)
 
 
@@ -117,6 +118,7 @@ class Recorder:
         self.muted: set[str] = set()  # alert kinds switched off on Settings
         self.routes: dict[str, set[str]] = {}  # kind -> channels, from Settings; a kind not listed goes to every channel
         self.lasts: dict[str, dict] = {}  # each car's newest position written
+        self.failed: dict[str, int] = {}  # channel -> alerts in a row it did not take
         self.outbox = Lane("alerts")  # once started, every alert is sent from here, in the order raised
         self.last_car: dict | None = None
         self.other_vins = None  # optional (vin) -> the connector's other cars, recorded like the first
@@ -128,7 +130,7 @@ class Recorder:
         self.database_down_since: datetime | None = None
         self.database_told = False
         self.ticked: float | None = None  # monotonic: when the last tick ended, however it ended
-        self.on_fix = None  # optional callback(car), first and at once: the arrival at the garage
+        self.on_fix = None  # optional callback(car) for each connector car, before its other work: the arrival at the garage
         self.on_record = None  # optional callback(car): what only lasts while the car says it
         self.on_snapshot = None  # optional callback(car) on every successful tick, after its position is written
         self.on_event = None  # optional callback(vin, kind, text, fields) for a car's every event, sent or muted (MQTT)
@@ -178,15 +180,16 @@ class Recorder:
             out.update(car=name, place=place)
         return out
 
-    def notify(self, text: str, kind: str = "other", vin: str | None = None, place: str | None = None) -> None:
-        """`place` is the named place a car's event happened at, never an address (Watcher.events).
+    def notify(self, text: str, kind: str = "other", vin: str | None = None, place: str | None = None, skip: str | None = None) -> None:
+        """`place` is the named place a car's event happened at, never an address (Watcher.events). `skip` is a
+        channel the message is about, and so not for.
         Where it goes is settled now, so a channel removed a moment later still gets it; the sending
         waits its turn in the outbox."""
         always = kind in ALWAYS
         to = None if always else self.routes.get(kind)
         muted = not always and (kind in self.muted or to == set())
         confs = {} if muted else self.confs()
-        dest = [(c, confs[c]) for c in CHANNELS if c in confs and (to is None or c in to)]
+        dest = [(c, confs[c]) for c in CHANNELS if c in confs and c != skip and (to is None or c in to)]
         if muted:
             LOG.info("event (muted %s): %s", kind, text)
         else:
@@ -202,6 +205,24 @@ class Recorder:
             except Exception as err:  # noqa: BLE001 - never in the way of the alert
                 LOG.warning("event hook: %s", type(err).__name__)
         self.log(kind, vin, text, *outcome(results, muted))
+        for c, ok in results.items():
+            self.heard(c, ok)
+
+    def heard(self, channel: str, ok: bool) -> None:
+        """Whether a channel took a message. After DEAD_AFTER refusals in a row the other channels say so, once,
+        and again when it takes one: a webhook that had moved lost every alert for days, unseen."""
+        was = self.failed.pop(channel, 0)
+        if not ok:
+            self.failed[channel] = was + 1
+        name = CHANNELS[channel]
+        if not ok and was + 1 == DEAD_AFTER:
+            self.notify(f"Alerts are not getting through on {name}. Check it in Settings › Alerts.", "service", skip=channel)
+        elif ok and was >= DEAD_AFTER:
+            self.notify(f"Alerts are getting through on {name} again.", "service", skip=channel)
+
+    def failing(self) -> set[str]:
+        """The channels that have stopped taking alerts, for Settings."""
+        return {c for c, n in self.failed.items() if n >= DEAD_AFTER}
 
     def send(self, channel: str, text: str, kind: str, conf: dict | None = None, fields: dict | None = None) -> bool:
         """One message down one channel; `conf` tries fields that are not saved yet (a test-send)."""
@@ -323,6 +344,8 @@ class Recorder:
                 if not car or car.get("live") is not True:
                     continue
                 read_at = self.clock()
+                if self.on_fix:
+                    self.step("garage arrival", self.on_fix, car)
                 if self.on_record:
                     self.step("car record", self.on_record, car)
                 self.step("position", self.write_position, car, read_at)

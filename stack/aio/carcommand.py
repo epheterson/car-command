@@ -207,6 +207,7 @@ def cc_env(env, s: dict) -> dict:
         "REST_USER": env.get("REST_USER") or "admin",
         "REST_PASSWORD": s["REST_PASSWORD"],
         "CC_SECRET_KEY": s["CC_SECRET_KEY"],
+        "CC_BIND": "127.0.0.1",  # only the site beside it calls the connector, also with --network host
         "CC_CONNECTORS_JSON": env.get("CC_CONNECTORS_JSON") or "",
     }
     out.update(_polls(env))
@@ -854,8 +855,9 @@ def serve(sup: Supervisor, stopping: threading.Event, clock=time.monotonic) -> N
 
 
 def web_argv() -> list[str]:
-    # A short graceful shutdown: a stop or a restart is not held up by an open stream.
-    return [f"{WEB_BIN}/uvicorn", "app:server", "--host", "0.0.0.0", "--port", str(PORT), "--no-proxy-headers", "--timeout-graceful-shutdown", "3"]
+    # A short graceful shutdown: a stop or a restart is not held up by an open stream. No access log: addresses
+    # hold VINs, and a place's coordinates, and people paste `docker logs` into bug reports.
+    return [f"{WEB_BIN}/uvicorn", "app:server", "--host", "0.0.0.0", "--port", str(PORT), "--no-proxy-headers", "--no-access-log", "--timeout-graceful-shutdown", "3"]
 
 
 def start() -> int:
@@ -1023,8 +1025,24 @@ def web_command(argv: list[str]) -> int:
     os.execvpe(argv[0], argv, env)
 
 
+def wait_site(answers=web_answers, clock=time.monotonic, sleep=time.sleep, limit_s: float = 180) -> bool:
+    """Until the site answers, which is after it has made its tables: the README's lines are pasted together, seconds after the first start."""
+    t0, said = clock(), False
+    while not answers():
+        if clock() - t0 >= limit_s:
+            return False
+        if not said:
+            print("waiting for the site to start", flush=True)
+            said = True
+        sleep(1)
+    return True
+
+
 def demo() -> int:
-    """The steps of `make demo`, in order."""
+    """The steps of `make demo`, in order, once the site is up."""
+    if not wait_site():
+        print("The site isn't up yet. See why with: docker logs <container>", file=sys.stderr)
+        return 1
     out = "/tmp/TeslaFiData-demo.csv.gz"
     env = web_env(dict(os.environ), read_secrets())
     for argv in (["python3", "demo.py", out], ["python3", "-c", "import app, demo; demo.prepare(app)"], ["python3", "teslafi_load.py", out]):

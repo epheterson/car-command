@@ -388,3 +388,32 @@ def test_cloudflared_on_this_machine_is_not_the_machine_for_pinning(team):  # no
     for headers in ({"Via": "1.1 cloudflared"}, {"X-Forwarded-For": "203.0.113.9"}, {"CF-Ray": "abc"}, {"X-Forwarded-Whatever": "1"}, {"Tailscale-Funnel-Request": "?1"}):
         r = tap(app, at(app, "127.0.0.1", headers=headers), jwt())
         assert r.status_code == 403 and app.CF["aud"] is None, headers
+
+
+def test_a_proxy_nobody_named_is_shown_with_the_line_to_add():
+    assert "CC_TRUSTED_PROXIES=172.18.0.5" in render_access(auth_enabled=True, unnamed_proxy="172.18.0.5")
+    assert "CC_TRUSTED_PROXIES" not in render_access(auth_enabled=True, unnamed_proxy=None)
+
+
+# ---- who may change the cars' accounts and the addresses the site calls
+
+
+@pytest.mark.parametrize("path", ["/settings/sources", "/settings/sources/tesla/app", "/settings/energy/relay", "/settings/alerts/channel/ntfy/test"])
+def test_a_guest_access_lets_in_cannot_change_what_only_an_owner_may(team, monkeypatch, path):
+    app, client = team
+    pinned(app)
+    monkeypatch.setitem(app.AUTH, "password", app.auth.hash_password(PASSWORD, n=2**10))
+    guest = at(app, LAN)
+    data = {"csrf_token": form_token(app, "guest@else.test")}
+    r = guest.post(path, data=data, headers={HDR: jwt(email="guest@else.test")})
+    assert r.status_code == 403 and "Only an owner can change this" in r.text
+    listed(app, "guest@else.test")
+    assert "Only an owner can change this" not in guest.post(path, data=data, headers={HDR: jwt(email="guest@else.test")}).text
+
+
+def test_a_guest_cannot_start_the_tesla_sign_in(team, monkeypatch):
+    app, client = team
+    pinned(app)
+    monkeypatch.setitem(app.AUTH, "password", app.auth.hash_password(PASSWORD, n=2**10))
+    r = at(app, LAN).get("/settings/sources/tesla/start", headers={HDR: jwt(email="guest@else.test")})
+    assert r.status_code == 403 and "Only an owner can change this" in r.text

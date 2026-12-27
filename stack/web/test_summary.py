@@ -11,7 +11,7 @@ def test_summary_text_reads_like_a_person_wrote_it():
     assert text.splitlines() == [
         "Alpha, Friday Sep 4:",
         "- 2 drives, 24.5 mi in 40 min, 11% of battery.",
-        "- 1 charge: +15%, 10.8 kWh, $4.32 at home.",
+        "- 1 charge: +15%, 10.8 kWh, $4.32.",
         "- Asleep 85% of the day (20.5 h), idle awake 2.1 h, 3 wake-ups.",
         "- Now 89% and 344 mi.",
     ]

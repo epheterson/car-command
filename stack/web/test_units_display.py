@@ -305,3 +305,43 @@ def test_the_comparison_car_burns_gas_in_miles_and_dollars_else_petrol():
 
     assert fuel_word("mi", "$") == "gas"
     assert fuel_word("mi", "£") == fuel_word("km", "$") == fuel_word("km", "€") == "petrol"
+
+
+def test_messages_speak_the_units_and_currency_of_settings():
+    from datetime import date, timedelta
+
+    import notify
+    import summary
+    import units
+
+    now = {"name": "Alpha", "status": "Plugged", "soc": 80, "range_mi": 100, "place": "Home"}
+    try:
+        units.use_units(True)
+        assert "161 km of range" in dict(notify.event_kinds({**now, "status": "Charging"}, now))["charge_done"]
+        text = summary.daily_summary_text("Alpha", date(2026, 9, 4), None, [{"miles": 10.0, "duration": timedelta(minutes=19)}], [{"kwh": 10, "cost": 4.5, "gained": 5}], 80, 100, "€")
+        assert "16.1 km in 19 min" in text and "€4.50" in text and "161 km" in text and "$" not in text and " mi" not in text.replace(" min", "")
+    finally:
+        units.use_units(False)
+    assert notify.charge_done_text("Alpha", "Home", 50, 80, 80, 20.0, 5.0, "€").endswith("€5.00.")
+
+
+def test_a_day_the_clocks_change_has_its_real_length():
+    from datetime import date, datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    import units
+
+    tz = ZoneInfo("America/Los_Angeles")
+    asleep = [(datetime(2026, 3, 1, tzinfo=timezone.utc), datetime(2026, 12, 1, tzinfo=timezone.utc), "OFFLINE")]
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    for day, hours in ((date(2026, 3, 8), 23), (date(2026, 11, 1), 25), (date(2026, 6, 1), 24)):
+        got = units.days_between(asleep, [], day, day, tz, now)[0]
+        assert got["span_h"] == hours and round(got["hours"]["sleeping"], 6) == hours, day
+
+
+def test_a_level_no_battery_has_is_no_level(monkeypatch):
+    for name in ("DATABASE_URL", "REST_USER", "REST_PASSWORD"):
+        monkeypatch.setenv(name, "postgresql://u:p@localhost:1/x")
+    import app
+
+    assert [app.battery_level(x) for x in (None, 0, 88.5, 100, 255.0000038, -1)] == [None, 0, 88.5, 100, None, None]

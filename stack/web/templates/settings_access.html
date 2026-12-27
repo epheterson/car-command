@@ -15,6 +15,9 @@
     {% if plain_http %}
     <div class="set-row" id="plain-http"><span class="set-l">Connection {% call info("Why it matters") %}On plain http the sign-in cookie and any password can be read by anyone on the same network. Passkeys need https. The commands that open the car go only from the home network.{% endcall %}<span class="set-s"><a href="https://github.com/epheterson/car-command/blob/main/docs/install.md#https">Set up https</a></span></span><span class="set-v warn">Not encrypted</span></div>
     {% endif %}
+    {% if unnamed_proxy %}
+    <div class="set-row" id="unnamed-proxy"><span class="set-l">Reverse proxy {% call info("Why it matters") %}This page came through {{ unnamed_proxy }}, which says it passes visitors on but is not named as your proxy. Until it is, everyone behind it shares one limit on wrong passwords. If it is yours, add CC_TRUSTED_PROXIES={{ unnamed_proxy }} to .env and recreate the site.{% endcall %}<span class="set-s"><a href="https://github.com/epheterson/car-command/blob/main/docs/install.md#behind-a-reverse-proxy">{{ unnamed_proxy }}</a></span></span><span class="set-v warn">Not named</span></div>
+    {% endif %}
     {% if cf_team and cf_pinned %}
     <div class="set-row"><span class="set-l">Cloudflare Access{{ cf_tip() }}<span class="set-s">{{ cf_team }}.cloudflareaccess.com{% if cf_user %} · signed in as {{ cf_user }}{% endif %}</span></span>
       {% if cf_env %}<span class="set-v wrapv">Set in .env (CF_ACCESS_TEAM)</span>{% else %}<div class="set-c"><button type="submit" class="btn sm danger" form="cfoff">Stop using Cloudflare Access</button></div>{% endif %}</div>
@@ -38,7 +41,7 @@
     <div class="set-row"><span class="set-l">Sign-in <span class="set-s">Anyone who can reach the site can use it</span></span><span class="set-v">Off</span></div>
     <div class="set-p">
       {% if signin_error %}<p class="notice err" role="alert">{{ signin_error }}</p>{% endif %}
-      {% if signin_need_code %}<div class="set-row"><label class="set-l" for="on-code">Setup code {% call info("Where to find it") %}From outside the home network, turning sign-in on asks for the code the site logs at start: docker logs carcommand-web 2>&1 | grep "setup code"{% endcall %}</label><div class="set-c"><input class="field" id="on-code" name="code" form="signon" autocomplete="off" autocapitalize="characters" spellcheck="false" required></div></div>{% endif %}
+      {% if signin_need_code %}<div class="set-row"><label class="set-l" for="on-code">Setup code {% call info("Where to find it") %}From outside the home network, turning sign-in on asks for the setup code. It is printed by: {{ code_command }}{% endcall %}</label><div class="set-c"><input class="field" id="on-code" name="code" form="signon" autocomplete="off" autocapitalize="characters" spellcheck="false" required></div></div>{% endif %}
       {% if password_in_env %}
       <p class="set-s">The password is set in .env (CC_PASSWORD)</p>
       {% else %}

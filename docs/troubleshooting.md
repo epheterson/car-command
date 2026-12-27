@@ -9,7 +9,7 @@ Commands below use `docker compose -f stack/docker-compose.yml` from the checkou
 
 ## "no setup code"
 
-`setup_code.py` prints `no setup code: a password is already set (or the site has not started yet)`. On a new install, wait a minute for the site's first start and run it again. If a password is set, sign in with it, or see [Locked out](install.md#locked-out).
+On a new install `setup_code.py` waits up to two minutes for the site's first start; `The site has not started yet` after that means its log has the reason. `no setup code: a password is already set` means just that: sign in with it, or see [Locked out](install.md#locked-out).
 
 ## `docker exec` is denied, or finds no container
 

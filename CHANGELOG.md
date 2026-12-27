@@ -2,6 +2,42 @@
 
 Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/). Each version opens with a few **Highlights**, which become its release notes.
 
+## [Unreleased]
+
+## [0.3.1] - 2026-12-27
+
+### Highlights
+- **The README demo** works when you paste it all at once.
+- **Safer:** with Cloudflare Access and a password set, only owners can change accounts and alert channels. Logs no longer record page addresses.
+- **More accurate:** ignores impossible battery levels, and fixes sleep hours when the clocks change.
+- **Alerts** use your units and currency.
+- **Charging hold** no longer skips its midnight start after a late reading.
+
+### Added
+- **Name your reverse proxy:** `CC_TRUSTED_PROXIES` lists the proxies whose `X-Forwarded-For` the limit on wrong passwords believes. Without it, everyone behind a proxy shares one limit; Settings › Sign-in and API says so and shows the address to add ([install.md](docs/install.md#behind-a-reverse-proxy)).
+- **An alert channel that stops working is told on the others:** after two alerts in a row it did not take, once, and again when it works. Settings › Alerts shows it too.
+
+### Security
+- With Cloudflare Access and a password, someone Access lets in who is not a named owner can no longer change the cars' accounts, the energy addresses, imports or alert channels.
+- The first password needs the setup code when the site is asked for by an internet name, so a web page cannot set it from a home browser during the first hour.
+- The charging hold sends nothing while sign-in is off, like every other command.
+- One container: the connector's own page and API listen inside the container only.
+- The web server no longer writes every address it is asked for to its log; some held a place or a time.
+
+### Fixed
+- **The README's demo:** pasting its lines together no longer ends in an error; loading the demo car waits for the site to start. `setup_code.py` waits too.
+- **A battery level of 255%,** which a Lucid sends for "not known", is ignored everywhere.
+- **Charging hold:** a late "charging" reading just after the pause no longer counts as you starting it again, which cancelled the start at midnight.
+- **Alerts and the daily summary** use the units and currency from Settings, and a summary no longer calls every charge "at home".
+- A charge that pauses and goes on, in a car with no meter, counts all its energy.
+- Sleep and idle hours on the two days a year the clocks change.
+- Connect Tesla fits a phone's screen, and the color key on Now keeps each color beside its word.
+- Made-up `X-Forwarded-For` addresses no longer give a password guesser a fresh limit for each try.
+- Loading the same history file again keeps the drives made for stretches with no signal, however old, and the tag, hide and page of a drive whose missed start had been filled in.
+- With several cars on the connector, the garage opens for its car when that car is not the first one.
+- An AI token for one car can no longer learn the names of places that car never stopped at.
+- Changing the password, adding or testing a source, and linking Home Assistant no longer hold up other pages while they work.
+
 ## [0.3.0] - 2026-12-24
 
 ### Highlights
@@ -89,7 +125,7 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 - **The house on Now:** Powerwall (read on your own network) and the garage door.
 - **No signal:** a car out of coverage says so, and the miles driven there come back as a drive.
 - **Tesla departure schedules,** and the car's own schedules shown on Now.
-- **More from Lucid:** everything connector 0.5.0 publishes, Sentry events, Electrify America plan, charge records.
+- **More from Lucid:** Sentry events, Electrify America plan, charge records.
 - **New:** Tessie import, mileage logbook, idle and session fees, Home Assistant over MQTT, range at your recent efficiency.
 - **Fixes:** passkeys on Settings › Access, Sentry on TeslaFi cars, Lucid climate bouncing back on, the garage watching again for a late car, Powerwall energy halving, and more.
 
@@ -112,7 +148,7 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 - **Import history from Tessie:** Settings › Cars and sources › Bring history in takes a Tessie token (or `make import-tessie`, with `TESSIE_TOKEN` in `stack/.env`) and copies each car's drives, charges, routes and charge curves, read-only, month by month. It fills only the time no other source holds, a rerun replaces a month without doubling it, and an interrupted run carries on where it stopped. See docs/sources.md.
 - **Home Assistant over MQTT:** with `MQTT_URL` set, each car's state, battery, range, charging power and limit, plugged in, lock, inside temperature, odometer and last-updated are published retained to your broker with Home Assistant discovery, on change and every ten minutes, with an online/offline last will. Position only with `MQTT_LOCATION=1`. Settings › Data shows whether it is connected. See docs/install.md.
 - **Scheduled departure for a Tesla:** set a departure time from the Charge tab (the car warms the cabin and battery for it, every day), or the same with off-peak charging that ends at that time, or switch it off. Tier 2, like scheduled charging. Cars on firmware 2024.26 and later get Tesla's current schedule commands (a preconditioning schedule, and for off-peak a charge schedule that finishes by then), sent to a place you pick (the car's own Home or Work if it says them, your Home and Work places, where the car is, any other place; its position is used for that one command and stored nowhere); older ones get the legacy pair. The Now card shows the car's own schedules, each with the name of the place it applies to, read-only, whether or not commands are on, read from the car after a schedule command and in the daily identity read, and from the Tesla stream until then (Start again on Connect Tesla once to add its schedule fields). Lucid: its API has no schedule read or write in python-lucidmotors or the connector yet, so none is offered.
-- **Everything the Lucid connector 0.5.0 publishes that an owner can use:** each field is read the way the others are and is simply absent for an older connector.
+- **Ready for the Lucid connector 0.5.0** (not released yet), everything it publishes that an owner can use: each field is read the way the others are and is simply absent for an older connector.
 - **Why a charge is slow:** the Charge tile says "charger limits to 16 A" when the wall unit allows less than the car is set to, "power reduced by the car" when it derates, "preconditioning the pack", or "waiting for its schedule" when plugged in and not charging. The range the pack is holding back until it warms up sits beside the range.
 - **Alarm, faults and updates on the card:** the alarm sounding, a module fault the car flags, an update installing ("Installing 42%", also on Software) or failed, and a tire sensor fault show on the card's line of odd things, and each sends an alert (Settings › Alerts: Alarm going off, Car fault flagged, Software update waiting or failed).
 - **Sentry events:** the Security pane of the controls lists the car's latest Sentry events: when, the threat level, the kind and how many clips it holds. Metadata only; no picture address is read or fetched.

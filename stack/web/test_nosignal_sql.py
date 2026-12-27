@@ -205,3 +205,40 @@ def test_a_drive_whose_first_reading_is_stopped_or_too_far_is_still_a_window(con
     conn.execute("UPDATE trips SET start_odometer = 2405.0, destination_odometer = 2410.0 WHERE start_date = %s", (T0 + 900 * M,))
     (g,) = history.fill_gaps(conn, VIN, T0 - DAY, dry_run=True)
     assert g.get("late_start") is None, "9.4 mi at 20 mph is not a missed minute"
+
+
+def reimport(conn, *trips, rolling=False):
+    """The same file again: its drives as the source has them, over the whole span."""
+    from test_driveedits_import import replay, trip
+
+    rows = [trip(T0 + a * M, b - a, odo) for a, b, odo in trips]
+    out = replay(T0 - DAY, T0 + 30 * DAY, rows)
+    history.write_history(conn, VIN, "Alpha", "Tesla", "model3", 100.0, out, "imp", "test", timezone.utc, rolling=rolling)
+
+
+def test_a_late_started_drive_keeps_its_id_through_a_reimport_and_is_moved_again(conn):
+    conn.row_factory = psycopg.rows.tuple_row
+    reimport(conn, (0, 60, 100.0), (900, 920, 130.6))
+    (g,) = history.fill_gaps(conn, VIN, T0 - DAY)
+    morning, start = g["late_start"], g["start"]
+    assert start < T0 + 900 * M
+    for _ in range(2):  # and again: the second import finds what the first one moved
+        reimport(conn, (0, 60, 100.0), (900, 920, 130.6))
+        ids = [r[0] for r in conn.execute("SELECT id FROM trips ORDER BY start_date").fetchall()]
+        assert len(ids) == 2 and ids[1] == morning, "its tag and its page are kept under the id"
+        assert conn.execute("SELECT start_date FROM trips WHERE id = %s", (morning,)).fetchone()[0] == start, "moved again"
+        assert conn.execute("SELECT trip_id, old_start FROM cc_late_starts").fetchall() == [(morning, T0 + 900 * M)]
+
+
+def test_a_reimport_makes_its_old_no_signal_drives_again(conn):
+    """The dead zone is older than the automatic fill looks back and was filled by hand; the same file loaded again
+    removes it with the rest, and puts it back under its id."""
+    conn.row_factory = psycopg.rows.tuple_row
+    assert T0 < datetime.now(timezone.utc) - nosignal.RECENT
+    reimport(conn, (0, 60, 100.0), (165, 180, 137.0))
+    assert conn.execute("SELECT count(*) FROM cc_gap_drives").fetchone()[0] == 0, "nobody asked for it yet"
+    history.fill_gaps(conn, VIN, T0 - DAY)
+    before = conn.execute("SELECT t.id, t.start_date, t.destination_date FROM trips t JOIN cc_gap_drives g ON g.trip_id = t.id").fetchall()
+    assert len(before) == 1
+    reimport(conn, (0, 60, 100.0), (165, 180, 137.0))
+    assert conn.execute("SELECT t.id, t.start_date, t.destination_date FROM trips t JOIN cc_gap_drives g ON g.trip_id = t.id").fetchall() == before

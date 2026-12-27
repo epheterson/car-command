@@ -35,7 +35,7 @@ body:
     id: brand
     attributes:
       label: Car brand and model
-      placeholder: Lucid Air, Tesla Model Y 2023, Volkswagen ID.4
+      placeholder: Lucid Gravity, Tesla Model Y 2023, Volkswagen ID.4
     validations:
       required: true
   - type: input
@@ -55,5 +55,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: "`docker logs --tail=200 carcommand` for the one container; under compose, `docker compose -f stack/docker-compose.yml logs --tail=200 web` (and `cc` for a connector problem). Remove tokens and positions before pasting."
+      description: "`docker logs --tail=200 carcommand` for the one container; under compose, `docker compose -f stack/docker-compose.yml logs --tail=200 web` (and `cc` for a connector problem). Before pasting, remove VINs, addresses, coordinates, IP addresses, tokens and the setup code: issues are public."
       render: text

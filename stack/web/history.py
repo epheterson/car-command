@@ -251,7 +251,7 @@ def clear_import(conn, vin: str, drive_id, import_id: str, lo: datetime, hi: dat
     # Each id's end goes back too: a drive or charge the window first wrote while it was
     # still going comes back longer under the same id, and what was worked out from its
     # old end is not true of the new one (write_history drops it).
-    kept = {"trips": {}, "charging_sessions": {}, "heads": heads, "ends": {"trips": {}, "charging_sessions": {}}}
+    kept = {"trips": {}, "charging_sessions": {}, "heads": heads, "ends": {"trips": {}, "charging_sessions": {}}, "refill": None}
     for i, at, end in map(
         _t,
         conn.execute(
@@ -260,6 +260,7 @@ def clear_import(conn, vin: str, drive_id, import_id: str, lo: datetime, hi: dat
     ):
         kept["trips"].setdefault(at, i)
         kept["ends"]["trips"][i] = end
+    _keep_no_signal(conn, kept)
     for i, at, end in map(
         _t,
         conn.execute(
@@ -282,6 +283,23 @@ def clear_import(conn, vin: str, drive_id, import_id: str, lo: datetime, hi: dat
     conn.execute("DELETE FROM cc_charge_extras WHERE vin = %s AND start_date >= %s AND start_date <= %s", (vin, lo, hi))
     conn.execute("DELETE FROM cc_imports WHERE id = %s", (import_id,))
     return kept
+
+
+def _keep_no_signal(conn, kept: dict) -> None:
+    """What the no-signal fill (fill_gaps) had done to the drives just removed. The earliest such start is `refill`:
+    the fill goes back that far to do it again. A drive it had started earlier (cc_late_starts) comes from the source
+    at its old start, so its id is kept under that one, its facts are worked out again and it can be moved again."""
+    ids = list(kept["ends"]["trips"])
+    if not ids:
+        return
+    starts = {i: at for at, i in kept["trips"].items()}
+    filled = [_t(r)[0] for r in conn.execute("SELECT trip_id FROM cc_gap_drives WHERE trip_id = ANY(%s)", (ids,)).fetchall()]
+    for i, old in map(_t, conn.execute("DELETE FROM cc_late_starts WHERE trip_id = ANY(%s) RETURNING trip_id, old_start", (ids,)).fetchall()):
+        filled.append(i)
+        del kept["trips"][starts[i]]
+        kept["trips"].setdefault(old, i)
+        kept["ends"]["trips"][i] = None  # no end matches it: moved_ends drops the facts worked out from the moved start
+    kept["refill"] = min((starts[i] for i in filled), default=None)
 
 
 def clear_overlap(conn, vin: str, import_id: str, lo: datetime, hi: datetime) -> None:
@@ -461,8 +479,11 @@ def write_history(conn, vin: str, name: str, manufacturer: str, model: str | Non
     )
     counts["cc_software"] = copy_rows(conn, "cc_software", ("vin", "version", "seen_at", "import_id"), ((vin, v, x, import_id) for x, _y, v in real_software_changes(conn, vin, out["software"])))
     counts["drive_edits"] = driveedits.reapply(conn, vin)
-    # the recent past only: older gaps are filled by hand (make fill-gaps)
-    counts["no_signal"] = len(fill_gaps(conn, vin, datetime.now(timezone.utc) - nosignal.RECENT, auto=True, ids=kept["trips"]))
+    # the recent past only: older gaps are filled by hand (make fill-gaps). What this import just removed of
+    # those goes back first, however old and whether or not the automatic fill would have made it.
+    recent, refill = datetime.now(timezone.utc) - nosignal.RECENT, kept.get("refill")
+    counts["no_signal"] = len(fill_gaps(conn, vin, refill, ids=kept["trips"])) if refill and refill < recent else 0
+    counts["no_signal"] += len(fill_gaps(conn, vin, recent, auto=True, ids=kept["trips"]))
     conn.execute("INSERT INTO cc_imports (id, vin, filename, rows, first_at, last_at) VALUES (%s, %s, %s, %s, %s, %s)", (import_id, vin, filename, out["rows"], first_at, b))
     conn.commit()
     return counts

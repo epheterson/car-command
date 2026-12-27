@@ -870,7 +870,7 @@ def test_place_visits_finds_the_place_by_name_and_keeps_to_the_token_car():
     seen = []
     spots = [{"id": 60, "name": "Springfield Winery"}, {"id": 61, "name": "Springfield Winery Annex"}, {"id": 62, "name": "Shelbyville Cellars"}]
     rows = [{"arrive": "2026-10-11T14:12:00-07:00", "leave": "2026-10-11T16:10:00-07:00", "cars": ["Alpha"]}]
-    data = dataclasses.replace(fake(), places=lambda: spots, visits=lambda pid, vin: seen.append((pid, vin)) or rows)
+    data = dataclasses.replace(fake(), places=lambda vin: [s for s in spots if vin is None or s["id"] == 62], visits=lambda pid, vin: seen.append((pid, vin)) or rows)
     err, r = call(data, "place_visits", {"place": "springfield winery"})
     assert not err and r["place"] == "Springfield Winery" and r["visits_total"] == 1 and r["rows"] == rows and seen[-1] == (60, None), "a whole name wins over a longer one"
     err, r = call(data, "place_visits", {"place": "shelby"})
@@ -881,13 +881,15 @@ def test_place_visits_finds_the_place_by_name_and_keeps_to_the_token_car():
     assert err and "no place" in msg
     call(data, "place_visits", {"place": "Shelbyville Cellars"}, Scope(vin=BRAVO))
     assert seen[-1] == (62, BRAVO), "a car's token sees only that car's visits"
+    err, msg = call(data, "place_visits", {"place": "Springfield"}, Scope(vin=BRAVO))
+    assert err and "no place" in msg and "Winery" not in msg, "a place its car never stopped at is not named"
 
 
 def test_place_visits_keeps_the_sites_own_street_names_to_a_token_with_coordinates():
     import dataclasses
 
     spots = [{"id": 70, "name": "Elm Street, Springfield", "auto": True}, {"id": 71, "name": "Elmwood Park", "auto": False}]
-    data = dataclasses.replace(fake(), places=lambda: spots, visits=lambda pid, vin: [])
+    data = dataclasses.replace(fake(), places=lambda vin: spots, visits=lambda pid, vin: [])
     err, r = call(data, "place_visits", {"place": "Elm"})
     assert not err and r["place"] == "Elmwood Park", "a street the site named is not offered without coordinates"
     err, msg = call(data, "place_visits", {"place": "Elm Street"})

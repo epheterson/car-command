@@ -272,6 +272,7 @@ def test_every_alert_is_logged_with_what_became_of_it(monkeypatch):
         ("charge_start", "VIN-A", "Alpha started charging.", "partly sent", "discord, pushover failed"),
         ("parked", "VIN-A", "Alpha parked.", "muted", ""),
         ("driving", "VIN-A", "Alpha is driving.", "failed", "pushover failed"),
+        ("service", None, "Alerts are not getting through on Pushover. Check it in Settings › Alerts.", "sent", "discord"),
         ("login", None, "Signed in.", "no channel", ""),
     ]
 

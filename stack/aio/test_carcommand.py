@@ -94,6 +94,7 @@ def test_the_site_gets_the_signing_key_when_there_is_one():
     assert "CC_SECRET" not in cc.web_env({}, S)
     assert cc.web_env({}, S)["CC_INSTALL"] == "one-container", "the welcome page shows docker exec, not make"
     assert "CC_SECRET" not in cc.cc_env({}, dict(S, CC_SECRET="sig")), "the connector never needs it"
+    assert cc.cc_env({}, S)["CC_BIND"] == "127.0.0.1", "the connector's own page and API stay inside the container"
 
 
 def test_commands_run_in_the_site_read_the_signing_key_too(tmp_path, monkeypatch):
@@ -355,6 +356,24 @@ def test_wait_ready_waits_as_long_as_postgres_is_alive_and_says_so(caplog):
     proc.child = Child()
     cc.wait_ready(proc, ready=lambda: next(answers), clock=lambda: next(t), sleep=lambda s: None)
     assert "still starting" in caplog.text
+
+
+def test_the_demo_waits_for_the_site_and_loads_nothing_into_one_that_is_not_up(monkeypatch, capsys):
+    """Pasted with `docker run`, it ran before the site had made its tables and ended in a traceback."""
+    ran, answers = [], iter([False, False, True])
+    monkeypatch.setattr(cc, "read_secrets", dict)
+    monkeypatch.setattr(cc, "web_env", lambda env, s: {})
+    monkeypatch.setattr(cc, "as_user", lambda name: {})
+    monkeypatch.setattr(cc.subprocess, "run", lambda argv, **kw: ran.append(argv) or type("R", (), {"returncode": 0}))
+    assert cc.wait_site(lambda: next(answers), clock=lambda: 0, sleep=lambda s: None)
+    assert capsys.readouterr().out.count("waiting for the site") == 1
+
+    now = iter(range(0, 1000, 60))
+    assert not cc.wait_site(lambda: False, clock=lambda: next(now), sleep=lambda s: None)
+    monkeypatch.setattr(cc, "wait_site", lambda: False)
+    assert cc.demo() == 1 and not ran
+    monkeypatch.setattr(cc, "wait_site", lambda: True)
+    assert cc.demo() == 0 and len(ran) == 3
 
 
 def test_wait_ready_gives_up_only_when_postgres_has_stopped():

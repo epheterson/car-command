@@ -474,3 +474,12 @@ def test_a_mismatch_keeps_the_fields_too(app_module, fresh):
     page = c.get("/setup")
     r = c.post("/setup", data={"password": "a good long password", "confirm": "another one entirely", "csrf_token": _token(page.text)})
     assert 'value="a good long password"' in r.text and "password" not in fresh
+
+
+def test_a_name_from_the_internet_never_skips_the_setup_code():
+    """DNS rebinding: a page on the internet points its own name at this machine and asks from a home browser."""
+    now = time.time()
+    for host in ("192.168.1.9:3044", "localhost:3044", "[::1]:3044", "[fd12::1]", "garage", "garage.local:3044", "mini.home.arpa"):
+        assert auth.setup_keyless("192.168.1.2", {"host": host}, [], first_start=now, now=now), host
+    for host in ("evil.example:3044", "192.168.1.9.evil.example", "garage.local.evil.example"):
+        assert not auth.setup_keyless("192.168.1.2", {"host": host}, [], first_start=now, now=now), host

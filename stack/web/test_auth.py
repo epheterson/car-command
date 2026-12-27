@@ -447,6 +447,30 @@ def test_an_ipv6_client_counts_as_its_64_against_the_sign_in_brake():
     assert auth.sign_in_key({}, "203.0.113.7") == "203.0.113.7"
 
 
+def test_a_forwarded_address_moves_the_sign_in_count_only_from_a_named_proxy():
+    import proxyauth
+
+    named = proxyauth.parse_proxies("172.18.0.0/16, 10.0.0.9")
+    key = auth.sign_in_key
+    for n in range(3):
+        assert key({"x-forwarded-for": f"203.0.113.{n}"}, "192.168.65.1") == "192.168.65.1", "a made-up address per guess counts as one"
+        assert key({"x-forwarded-for": f"203.0.113.{n}"}, "192.168.65.1", named) == "192.168.65.1", "nor from a neighbour of the proxy"
+    assert key({"x-forwarded-for": "198.51.100.1, 203.0.113.9"}, "172.18.0.5", named) == "203.0.113.9", "the hop the proxy saw, not the forged one before it"
+    assert key({"x-forwarded-for": "203.0.113.9, 10.0.0.9"}, "172.18.0.5", named) == "203.0.113.9", "through two named proxies"
+    assert key({"x-forwarded-for": "192.168.1.40"}, "172.18.0.5", named) == "192.168.1.40", "a device at home behind the proxy"
+    assert key({}, "172.18.0.5", named) == "172.18.0.5" and key({}, None, named) == "?"
+    assert key({"x-forwarded-for": "2001:db8:1:2::5"}, "::ffff:172.18.0.5", named) == "2001:db8:1:2::/64"
+
+
+def test_an_unnamed_proxy_is_told_by_its_header():
+    import proxyauth
+
+    named = proxyauth.parse_proxies("172.18.0.5")
+    assert auth.unnamed_proxy({"x-forwarded-for": "203.0.113.9"}, "172.18.0.6", named) == "172.18.0.6"
+    assert auth.unnamed_proxy({"x-forwarded-for": "203.0.113.9"}, "172.18.0.5", named) is None
+    assert auth.unnamed_proxy({}, "172.18.0.6", named) is None and auth.unnamed_proxy({"x-forwarded-for": "x"}, None, named) is None
+
+
 # ---- revoking sessions --------------------------------------------------------------
 
 

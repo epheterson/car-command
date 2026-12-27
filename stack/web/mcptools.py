@@ -50,7 +50,7 @@ class Data:
     now: Callable[[], datetime]  # local, aware
     tz: object
     currency: str = "$"
-    places: Callable[[], list[dict]] = list  # [{id, name}]
+    places: Callable[[str | None], list[dict]] = lambda vin: []  # (vin): [{id, name, auto}], for one car those it has stopped at
     visits: Callable[[int, str | None], list[dict]] = lambda place_id, vin: []  # placespage.visit_list, cars by name
 
 
@@ -466,7 +466,7 @@ def build(data: Data) -> dict[str, Tool]:
     def place_visits(args, scope):
         vin, _ = target(data, scope, args.get("car"))
         # the site's own names (often a street) only with coordinates, as everywhere else
-        place = find_place([p for p in data.places() if scope.coords or not p.get("auto")], args["place"])
+        place = find_place([p for p in data.places(scope.vin) if scope.coords or not p.get("auto")], args["place"])
         limit, offset = _limit(args)
         rows = data.visits(place["id"], vin)
         return {"place": place["name"], "visits_total": len(rows), **page(rows, limit, offset, lambda v: v)}

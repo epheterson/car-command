@@ -114,6 +114,8 @@ services:
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
       - CC_ACCESS_PROXY=${CC_ACCESS_PROXY:-}
       - CC_ACCESS_EMAILS=${CC_ACCESS_EMAILS:-}
+      # Optional: your reverse proxy's address, so wrong passwords count per visitor (docs/install.md).
+      - CC_TRUSTED_PROXIES=${CC_TRUSTED_PROXIES:-}
       # Where the rate averages are downloaded from; blank is the project's own (docs/costs.md).
       - CC_RATES_URL=${CC_RATES_URL:-}
       # Seals the sources kept in the app; see .env.example.
