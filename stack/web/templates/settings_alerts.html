@@ -149,7 +149,7 @@
 <script>
 /* A name or command in the setup steps copies with a tap. */
 document.querySelectorAll(".cc-code").forEach((b) => b.addEventListener("click", () => {
-  ccCopy(b.dataset.copy).then(() => { b.classList.add("done"); setTimeout(() => b.classList.remove("done"), 1500); }, () => {});
+  ccCopy(b.dataset.copy).then(() => { b.classList.add("done"); setTimeout(() => b.classList.remove("done"), 1500); }, () => b.classList.add("uncopied"));
 }));
 /* A channel's switch sets all of its rows, and a section's column switch the rows of that section; the rows set both and the count beside them. */
 (() => {

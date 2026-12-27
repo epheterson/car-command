@@ -35,7 +35,12 @@
         .catch((err) => { if (!CCPasskey.quiet(err)) tell(err.message || "Passkey not recognised."); });
     });
     const secret = row.querySelector("[data-cf-secret]");
-    const go = () => post(root + "/commands/step-up", { password: secret.value }, true).then((out) => { secret.value = ""; if (out.ok) done(); else tell(out.said); });
+    let asking = false; // one check at a time: a second press while it is out would save the form twice
+    const go = () => {
+      if (asking) return;
+      asking = true;
+      post(root + "/commands/step-up", { password: secret.value }, true).then((out) => { secret.value = ""; if (out.ok) done(); else tell(out.said); }).finally(() => { asking = false; });
+    };
     row.querySelector("[data-cf-go]")?.addEventListener("click", go);
     secret?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
     return row;
