@@ -70,6 +70,24 @@
   });
 })();
 
+// Copy text: a promise that fails when the browser would not. The clipboard API is there only on
+// https and localhost; on a plain http address the older way, a selected field, still copies.
+window.ccCopy = function (text) {
+  function older() {
+    var was = document.activeElement, t = document.createElement("textarea"), ok = false;
+    t.value = text;
+    t.setAttribute("readonly", "");
+    t.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.appendChild(t);
+    t.select();
+    try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+    t.remove();
+    if (was && was.focus) was.focus({ preventScroll: true });
+    return ok ? Promise.resolve() : Promise.reject(new Error("copy"));
+  }
+  return navigator.clipboard ? navigator.clipboard.writeText(text).catch(older) : older();
+};
+
 // A place name anywhere (a `.pn`: filters.place_refs, a map popup) opens the naming card
 // beside it. The card's script (placecard.js) and markup come on the first tap, never with
 // the page. Inside a list row the name is a span acting as a button, so its tap must not
