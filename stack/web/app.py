@@ -434,15 +434,17 @@ def hidden_cars() -> set[str]:
     """The unfollowed TeslaMate cars no page shows: those with nothing but what following them brought in.
     A car another source or an import knows stays. Nothing is deleted, so following one again brings it
     back as it was. Kept a minute, and no query at all while every car is followed."""
-    if not UNFOLLOWED:
+    cars = sorted(UNFOLLOWED)
+    if not cars:
         return set()
 
     def load():
         with db() as conn:
-            rows = conn.execute("SELECT DISTINCT vin FROM cc_imports WHERE vin = ANY(%s) AND id <> 'teslamate-live:' || vin", (sorted(UNFOLLOWED),)).fetchall()
-        return UNFOLLOWED - {r["vin"] for r in rows}
+            rows = conn.execute("SELECT DISTINCT vin FROM cc_imports WHERE vin = ANY(%s) AND id <> 'teslamate-live:' || vin", (cars,)).fetchall()
+        return set(cars) - {r["vin"] for r in rows}
 
-    return cached("hidden_cars", 60, load) - set(teslafi.vin_for_token.values()) - set(tesla_stream_worker.vins) - set(garage())
+    # kept by the cars asked about, so a look begun before Follow changed never answers for after it
+    return cached("hidden_cars:" + ",".join(cars), 60, load) - set(teslafi.vin_for_token.values()) - set(tesla_stream_worker.vins) - set(garage())
 
 
 def reported_at(v: dict) -> datetime | None:
@@ -1127,6 +1129,8 @@ def service_items(vin: str | None) -> list[dict]:
             ).fetchall()
         else:
             items = conn.execute("SELECT s.*, v.name AS car_name FROM cc_service s LEFT JOIN vehicles v ON v.vin = s.vin ORDER BY done, done_on DESC NULLS FIRST, id DESC").fetchall()
+            hidden = hidden_cars()
+            items = [it for it in items if it["vin"] not in hidden]
         # The attachments, names and sizes only; the bytes are read when one is opened.
         files = conn.execute("SELECT id, item_id, filename, content_type, size FROM cc_service_files WHERE item_id = ANY(%s) ORDER BY id", ([it["id"] for it in items],)).fetchall() if items else []
     by_item: dict[int, list] = {}
@@ -1211,16 +1215,20 @@ def place_arrivals() -> list[tuple]:
                               LEAD(start_date) OVER (PARTITION BY vin ORDER BY start_date) AS left_at
                        FROM trips t WHERE TRUE{driveedits.ABSORBED}) t
                    WHERE arrived IS NOT NULL AND lat IS NOT NULL""").fetchall()
-        hidden = hidden_cars()
-        return [(r["vin"], r["lat"], r["lon"], r["arrived"], r["left_at"]) for r in rows if r["vin"] not in hidden]
+        return [(r["vin"], r["lat"], r["lon"], r["arrived"], r["left_at"]) for r in rows]
 
-    return cached("place_arrivals", 600, load)
+    hidden = hidden_cars()  # left out of what is kept, not before: a car shown again has its stays at once
+    return [a for a in cached("place_arrivals", 600, load) if a[0] not in hidden]
 
 
 def place_stays() -> dict[int, dict]:
     """Each place's stays, worked out once and kept ten minutes; adding, renaming or
     removing a place clears it."""
-    return cached("place_stays", 600, lambda: placespage.stays(place_arrivals(), list(places()), TZ))
+    hidden = hidden_cars()
+    load = lambda: (hidden, placespage.stays(place_arrivals(), list(places()), TZ))  # noqa: E731
+    if cached("place_stays", 600, load)[0] != hidden:  # worked out for other cars than are shown now
+        _cache.pop("place_stays", None)
+    return cached("place_stays", 600, load)[1]
 
 
 def nav_rows() -> list[dict]:
@@ -2086,7 +2094,8 @@ def car_on_rows(vin: str | None, since: datetime, until: datetime) -> list[tuple
         rows = conn.execute(
             "SELECT first_date, last_date, vin FROM cc_car_on WHERE (%s::text IS NULL OR vin = %s) AND last_date > %s AND first_date < %s ORDER BY first_date", (vin, vin, since, until)
         ).fetchall()
-    return [(r["first_date"], r["last_date"], r["vin"]) for r in rows]
+    hidden = set() if vin else hidden_cars()
+    return [(r["first_date"], r["last_date"], r["vin"]) for r in rows if r["vin"] not in hidden]
 
 
 def drive_series(vin: str, table: str, column: str, days: int) -> list[tuple[datetime, float]]:
@@ -5692,6 +5701,7 @@ def place_traces(p: dict) -> list:
     dlon = r / max(1.0, 111_320.0 * math.cos(math.radians(lat)))
     box = (lat - dlat, lat + dlat, lon - dlon, lon + dlon)
     near = timedelta(minutes=AROUND_MINUTES)
+    vw, vargs = _vin_clause(None)
     runs = []
     with db() as conn:
         trips = conn.execute(
@@ -5701,9 +5711,10 @@ def place_traces(p: dict) -> list:
                    destination_position_latitude BETWEEN %s AND %s AND destination_position_longitude BETWEEN %s AND %s
                    OR start_position_latitude BETWEEN %s AND %s AND start_position_longitude BETWEEN %s AND %s)"""
             + driveedits.ABSORBED
+            + vw
             + """
                ORDER BY start_date DESC LIMIT %s""",
-            (*box, *box, *box, AROUND_TRIPS),
+            (*box, *box, *box, *vargs, AROUND_TRIPS),
         ).fetchall()
         for t in trips:
             line = routematch.matched_line(conn, t["vin"], t["start_date"], t["destination_date"], "simple")
@@ -12301,8 +12312,6 @@ def apply_sources() -> dict:
     if unfollowed != UNFOLLOWED:
         UNFOLLOWED.clear()
         UNFOLLOWED.update(unfollowed)
-        _cache.pop("hidden_cars", None)
-        _cache.pop("place_arrivals", None)
         forget_places()  # the stays and the top routes add every car up
     teslafi.use(eff["teslafi"])
     teslamate.use(eff["teslamate"]["url"], eff["teslamate"]["vins"])
