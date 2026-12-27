@@ -4,10 +4,25 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-27
+
+### Highlights
+- **Teslas through TeslaMate wake up faster:** status and battery level update in about a minute instead of ten.
+- **Hide cars you don't follow:** untick a TeslaMate car and it leaves the pages. Its history is kept.
+- **Easier API tokens:** one password box, no false "leave this page?" warning, and Copy works without https.
+- Thanks to @opdx0 for all three!
+
 ### Fixed
+- **A Tesla through TeslaMate wakes on the page within a minute:** its battery level and Parked or Driving waited for the ten-minute rebuild, though the newer position was already here.
+- **Cars and sources says when a car was last heard from:** the time beside each source came from the hourly data checks, so it could be an hour behind.
+- **TeslaMate cars you don't follow leave the pages:** unticking a car under Follow stopped reading it, but the menu, All cars and the lists went on showing it. It is hidden now, unless another source or an import has it too. Its history is kept, so ticking it again brings it back.
 - **Making an API token no longer asks to leave the page:** typing the PIN or password that confirms it counted as an unsaved change, so the browser warned before the token was made.
 - **One box to confirm a new API token:** pressing Mint a token again added another PIN or password box and ignored what was typed. There is one box now, and the button uses it.
 - **Copy works on a plain http address:** the Copy button beside a new API token, and those in the alert and Tesla setup steps, did nothing unless the site was open on https.
+- **The README's badges** no longer show as broken images when shields.io is down.
+
+### Changed
+- **Dependencies:** Tailscale 1.106.6 for the Tesla stream, in Compose and in the one container; FastAPI 0.168, uvicorn 0.58, python-multipart 0.0.37, webauthn 3.1 and pypdf 7.4.
 
 ## [0.3.1] - 2026-12-27
 

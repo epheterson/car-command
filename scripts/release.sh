@@ -9,9 +9,10 @@
 #   scripts/release.sh stage          check, then put the snapshot on the public repo as one commit on
 #                                     top of its main, pushed to the branch rc/<version> (never main):
 #                                     tests and install path run there; this waits for both
-#   scripts/release.sh ship           main moves to the staged commit (a fast-forward, never a force);
-#                                     the release workflow tags it, builds the image and drafts the
-#                                     release, which the maintainer reads and publishes
+#   scripts/release.sh ship           opens a pull request from rc/<version>, its text the release notes,
+#                                     and squash-merges it once main's required checks pass (nobody
+#                                     bypasses them); the release workflow tags the merge, builds the
+#                                     image and drafts the release, which the maintainer publishes
 #
 # REPO (default epheterson/car-command) names the public repository.
 set -euo pipefail
@@ -88,22 +89,45 @@ ship() {
     cd "$WORK/public"
     git fetch -q origin
     [ "$(git rev-parse origin/main)" = "$(git rev-parse "$sha^")" ] || die "the public main moved since staging; stage again"
-    say "main -> ${sha:0:7}"
-    git push -q origin "$sha:refs/heads/main"
-    git push -q origin --delete "rc/$VERSION" || true
-    # The workflow starts by itself only when version.py changed in the push; a second commit of the
+    pr=$(gh pr list -R "$REPO" --head "rc/$VERSION" --state open --json number -q '.[0].number // empty')
+    if [ -z "$pr" ]; then
+        "$HERE/scripts/release-notes.sh" "$VERSION" "$REPO" > "$WORK/notes.md"
+        gh pr create -R "$REPO" --base main --head "rc/$VERSION" --title "Car Command $VERSION" --body-file "$WORK/notes.md" >/dev/null
+        pr=$(gh pr list -R "$REPO" --head "rc/$VERSION" --state open --json number -q '.[0].number')
+    fi
+    say "pull request #$pr: waiting for main's required checks on ${sha:0:7}"
+    wait_mergeable "$pr"
+    gh pr merge "$pr" -R "$REPO" --squash --match-head-commit "$sha" --subject "Car Command $VERSION" --body ""
+    git fetch -q origin
+    [ "$(git rev-parse 'origin/main^{tree}')" = "$(git rev-parse "$sha^{tree}")" ] || die "main is not what was staged; look before publishing the draft"
+    # The workflow starts by itself only when version.py changed in the merge; a second commit of the
     # same version (a fix staged after the first) needs it started by hand.
+    main=$(git rev-parse origin/main)
     sleep 15
-    if ! gh api "repos/$REPO/git/ref/tags/v$VERSION" >/dev/null 2>&1 && [ -z "$(gh run list -R "$REPO" --workflow release.yml -L 1 --json headSha,status -q ".[] | select(.headSha==\"$sha\") | .status")" ]; then
+    if ! gh api "repos/$REPO/git/ref/tags/v$VERSION" >/dev/null 2>&1 && [ -z "$(gh run list -R "$REPO" --workflow release.yml -L 1 --json headSha,status -q ".[] | select(.headSha==\"$main\") | .status")" ]; then
         gh workflow run release.yml -R "$REPO" --ref main
     fi
     echo "the release workflow tags v$VERSION, builds the image and drafts the release:"
     echo "  https://github.com/$REPO/releases"
 }
 
+wait_mergeable() {
+    # CLEAN is GitHub's word for: every rule on main is met and no check is failing or still running.
+    local pr=$1 left=180 state
+    while [ $left -gt 0 ]; do
+        state=$(gh pr view "$pr" -R "$REPO" --json mergeStateStatus,statusCheckRollup -q 'if any(.statusCheckRollup[]; .conclusion == "FAILURE" or .conclusion == "CANCELLED" or .conclusion == "TIMED_OUT") then "FAILED" else .mergeStateStatus end')
+        case "$state" in
+            CLEAN) return 0 ;;
+            FAILED) die "a check failed on https://github.com/$REPO/pull/$pr" ;;
+        esac
+        sleep 20; left=$((left - 1))
+    done
+    die "still $state after an hour: https://github.com/$REPO/pull/$pr"
+}
+
 case "${1:-}" in
     check) check ;;
     stage) stage ;;
     ship) ship ;;
-    *) sed -n '2,20p' "$0"; exit 2 ;;
+    *) sed -n '2,21p' "$0"; exit 2 ;;
 esac

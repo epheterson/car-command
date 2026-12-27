@@ -91,7 +91,7 @@ No other secret is needed. The release image signs in with the workflow's own `G
 
 ## 7. Rules for main
 
-One ruleset: changes reach `main` through a pull request whose checks pass, history stays linear, and nobody force-pushes or deletes it. The owner can bypass it, as the only maintainer.
+One ruleset: changes reach `main` through a pull request whose checks pass, history stays linear, and nobody force-pushes or deletes it. Nobody bypasses it, the owner included; an emergency fix waits for the checks too.
 
 ```sh
 gh api -X POST "repos/$R/rulesets" --input - <<'EOF'
@@ -100,7 +100,7 @@ gh api -X POST "repos/$R/rulesets" --input - <<'EOF'
   "target": "branch",
   "enforcement": "active",
   "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
-  "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
+  "bypass_actors": [],
   "rules": [
     {"type": "deletion"},
     {"type": "non_fast_forward"},
