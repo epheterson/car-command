@@ -26,12 +26,24 @@ LOG = logging.getLogger("carcommand.teslamate")
 DEFAULT_TZ = ZoneInfo("America/Los_Angeles")
 WINDOW = timedelta(hours=36)
 
+# TeslaMate keeps several positions a second; one each few seconds draws the same line in a fifteenth of the
+# rows. Under routematch.SPARSE_GAP_S, or every drive would be matched to the roads as a sparse source's are.
+EVERY_S = 5
+FOREVER = datetime(9999, 1, 1)
+# Each takes the car's id, from when, and up to when. Positions are thinned here, in TeslaMate's database, so the
+# rest never crosses the network. Always kept: both ends of a drive and of a pause in one (TeslaMate leaves some
+# drives open over several trips), its fastest reading, everything parked, and the row a charge takes its place from.
 TABLES = {
-    "positions": "SELECT * FROM positions WHERE car_id = %s AND date >= %s ORDER BY date",
-    "charges": "SELECT c.* FROM charges c JOIN charging_processes p ON p.id = c.charging_process_id WHERE p.car_id = %s AND c.date >= %s ORDER BY c.date",
-    "charging_processes": "SELECT * FROM charging_processes WHERE car_id = %s AND (end_date >= %s OR end_date IS NULL) ORDER BY start_date",
-    "states": "SELECT * FROM states WHERE car_id = %s AND (end_date >= %s OR end_date IS NULL) ORDER BY start_date",
-    "updates": "SELECT * FROM updates WHERE car_id = %s AND start_date >= %s ORDER BY start_date",
+    "positions": f"""SELECT * FROM (
+        SELECT p.*, ROW_NUMBER() OVER (PARTITION BY drive_id, FLOOR(EXTRACT(EPOCH FROM date) / {EVERY_S}) ORDER BY date) AS nth,
+               date - LAG(date) OVER drive AS since_last, LEAD(date) OVER drive - date AS to_next, speed = MAX(speed) OVER (PARTITION BY drive_id) AS fastest
+        FROM positions p WHERE car_id = %s AND date >= %s AND date < %s WINDOW drive AS (PARTITION BY drive_id ORDER BY date)) q
+        WHERE nth = 1 OR drive_id IS NULL OR fastest OR since_last IS NULL OR to_next IS NULL OR since_last > INTERVAL '1 minute' OR to_next > INTERVAL '1 minute'
+           OR id IN (SELECT position_id FROM charging_processes) ORDER BY date""",
+    "charges": "SELECT c.* FROM charges c JOIN charging_processes p ON p.id = c.charging_process_id WHERE p.car_id = %s AND c.date >= %s AND c.date < %s ORDER BY c.date",
+    "charging_processes": "SELECT * FROM charging_processes WHERE car_id = %s AND (end_date >= %s OR end_date IS NULL) AND start_date < %s ORDER BY start_date",
+    "states": "SELECT * FROM states WHERE car_id = %s AND (end_date >= %s OR end_date IS NULL) AND start_date < %s ORDER BY start_date",
+    "updates": "SELECT * FROM updates WHERE car_id = %s AND start_date >= %s AND start_date < %s ORDER BY start_date",
 }
 
 
@@ -98,9 +110,10 @@ class TeslaMatePoller:
     def cars(self, tm) -> list[dict]:
         return list_cars(tm)
 
-    def tables_since(self, tm, car_id: int, since: datetime) -> dict[str, list[dict]]:
+    def tables_since(self, tm, car_id: int, since: datetime, until: datetime | None = None) -> dict[str, list[dict]]:
+        until_naive = until.astimezone(timezone.utc).replace(tzinfo=None) if until else FOREVER
         since_naive = since.astimezone(timezone.utc).replace(tzinfo=None)  # TeslaMate's columns are timestamp without time zone, in UTC
-        tables = {name: [dict(r) for r in tm.execute(sql, (car_id, since_naive)).fetchall()] for name, sql in TABLES.items()}
+        tables = {name: [dict(r) for r in tm.execute(sql, (car_id, since_naive, until_naive)).fetchall()] for name, sql in TABLES.items()}
         # A state that began before the window would make the replay, and so the clear before
         # it, start there, with none of the positions of the drives in between loaded.
         for r in tables["states"]:

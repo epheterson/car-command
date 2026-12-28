@@ -4,6 +4,9 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+### Changed
+- **TeslaMate's positions take far less room:** one each five seconds is kept instead of several a second.
+
 ## [0.3.2] - 2026-12-27
 
 ### Highlights
