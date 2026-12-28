@@ -1,6 +1,7 @@
 """TeslaMate's older history, brought in behind the live window a month at a time, against a real Postgres (pgserver):
 every drive, charge and position once, nothing another source holds touched, and the live window left as it was."""
 
+import asyncio
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -213,6 +214,26 @@ def test_sessions_teslamate_never_closed_do_not_hold_it_up_but_one_under_way_doe
         assert [e for _s, e in poller.sessions(tm, 1, NOW, NOW)] == [None]
 
 
+def test_older_history_waits_for_a_charge_under_way_since_before_the_live_window(poller):
+    live(poller)
+    start = rows(poller, "SELECT first_at FROM cc_imports")[0]["first_at"].replace(tzinfo=None)
+    with poller.mate() as tm:
+        tm.execute("DELETE FROM drives WHERE start_date > %s", (start - 2 * H,))
+        c = tm.execute("INSERT INTO charging_processes (car_id, start_date) VALUES (1, %s) RETURNING id", (start - H,)).fetchone()["id"]
+        assert poller.past_step(tm, CAR, NOW) is False and VIN not in poller.past_done
+        tm.execute("UPDATE charging_processes SET end_date = %s WHERE id = %s", (start + H, c))
+        assert poller.past_step(tm, CAR, NOW) is True
+
+
+def test_another_database_is_looked_through_again(poller):
+    poller.past_done.add(VIN)
+    poller.task = type("Running", (), {"done": lambda self: False})()
+    poller.use("postgresql://x", [VIN])
+    assert VIN in poller.past_done, "only who is followed changed"
+    poller.use("postgresql://y", [VIN])
+    assert not poller.past_done
+
+
 def test_a_reading_each_few_seconds_is_kept_with_the_ends_the_fastest_and_the_charge_s_place(poller):
     a, S = NOW.replace(tzinfo=None) - 10 * H, timedelta(seconds=1)
     with poller.mate() as tm:
@@ -222,14 +243,15 @@ def test_a_reading_each_few_seconds_is_kept_with_the_ends_the_fastest_and_the_ch
             for i in range(4 * 100 + 2):
                 tm.execute(
                     "INSERT INTO positions (car_id, drive_id, date, latitude, longitude, odometer, battery_level, speed) VALUES (1, %s, %s, 39.7, -89.6, %s, 70, %s)",
-                    (d, trip + i * S / 4, 5000 + i, 111 if i == 207 and trip == a else 60),
+                    (d, trip + i * S / 4, 5000 + i, 111 if 201 <= i <= 210 and trip == a else 60),
                 )
         place = tm.execute("SELECT id FROM positions WHERE drive_id = %s AND odometer = 5003", (d,)).fetchone()["id"]
         tm.execute("INSERT INTO charging_processes (car_id, start_date, end_date, position_id) VALUES (1, %s, %s, %s)", (a + 5 * H, a + 6 * H, place))
         got = [r for r in poller.tables_since(tm, 1, a.replace(tzinfo=timezone.utc))["positions"] if r["drive_id"] == d]
     assert len(got) < 50 and max((y["date"] - x["date"]) for x, y in zip(got, got[1:]) if y["date"] - x["date"] < M) <= timedelta(seconds=teslamate_live.EVERY_S)
     assert [r["odometer"] for r in got if r["date"] < a + H][-1] == 5401 and got[-1]["odometer"] == 5401, "both trips end where they ended"
-    assert max(r["speed"] for r in got) == 111 and place in [r["id"] for r in got]
+    assert [r["speed"] for r in got].count(111) == 1, "one fastest reading, however many tie"
+    assert place in [r["id"] for r in got]
     import routematch
 
     assert teslamate_live.EVERY_S < routematch.SPARSE_GAP_S
@@ -285,7 +307,7 @@ def test_what_the_pages_kept_from_before_is_read_again():
 
     now = datetime.now(timezone.utc)
     app._cache.clear()
-    for k in ("today", "place_stays", "recent_efficiency", f"top_routes:{VIN}:90", f"charge_heat:{VIN}", f"calbat:{VIN}:2026-09:False", "settings"):
+    for k in ("today", "place_stays", "recent_efficiency", "car_efficiency", "record_thumb:7", f"top_routes:{VIN}:90", f"charge_heat:{VIN}", f"calbat:{VIN}:2026-09:False", "settings"):
         app._cache[k] = (now, 1)
     app._driveprint_cache[VIN] = (now, [])
     app.history_changed(VIN)
@@ -294,9 +316,27 @@ def test_what_the_pages_kept_from_before_is_read_again():
 
 
 def test_older_history_left_when_time_runs_out_goes_on_without_the_minute_s_wait(poller, monkeypatch):
+    told, waits = [], []
+    poller.on_history = told.append
     live(poller)
     with poller.mate() as tm:
         poller.past(tm, CAR, NOW, time.monotonic() - 1)
-    assert poller.past_more
-    poller.tick()
-    assert VIN in poller.past_done and not poller.past_more
+        assert poller.past_more and not told
+        monkeypatch.setattr(teslamate_live, "PAST_STEP", 5 * 24 * H)
+        clock = iter([0, 9])
+        monkeypatch.setattr(teslamate_live.time, "monotonic", lambda: next(clock))
+        poller.past(tm, CAR, NOW, 5)
+        monkeypatch.undo()
+    assert told == [VIN] and VIN not in poller.past_done, "the pages hear of it as it comes in"
+
+    async def sleep(s):
+        waits.append(s)
+        if len(waits) == 2:
+            raise asyncio.CancelledError
+
+    more = iter([True, False])
+    monkeypatch.setattr(poller, "tick", lambda: setattr(poller, "past_more", next(more)))
+    monkeypatch.setattr(teslamate_live.asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(poller.run())
+    assert waits == [1, poller.interval_s]

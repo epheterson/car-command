@@ -1244,7 +1244,7 @@ def place_arrivals() -> list[tuple]:
     return [a for a in cached("place_arrivals", 600, load) if a[0] not in hidden]
 
 
-HISTORY_CACHES = ("today", "energy_today", "place_arrivals", "place_stays", "nav_rows", "place_nav", "vehicle_energy", "recent_efficiency", "rated_mile_years")
+HISTORY_CACHES = ("today", "energy_today", "place_arrivals", "place_stays", "nav_rows", "place_nav", "vehicle_energy", "recent_efficiency", "rated_mile_years", "car_efficiency")
 
 
 def history_changed(vin: str) -> None:
@@ -1252,7 +1252,7 @@ def history_changed(vin: str) -> None:
     _driveprint_cache.pop(vin, None)
     _driveprint_body.clear()
     for k in list(_cache):
-        if k in HISTORY_CACHES or k.startswith(("charge_heat:", "calbat:", "live-last-drive:", "top_routes:", "route_lines:", "sun_months:", "tires:")):
+        if k in HISTORY_CACHES or k.startswith(("charge_heat:", "calbat:", "live-last-drive:", "top_routes:", "route_lines:", "sun_months:", "tires:", "record_thumb:")):
             _cache.pop(k, None)
 
 

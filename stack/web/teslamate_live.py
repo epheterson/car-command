@@ -45,7 +45,7 @@ FOREVER = datetime(9999, 1, 1)
 TABLES = {
     "positions": f"""SELECT * FROM (
         SELECT p.*, ROW_NUMBER() OVER (PARTITION BY drive_id, FLOOR(EXTRACT(EPOCH FROM date) / {EVERY_S}) ORDER BY date) AS nth,
-               date - LAG(date) OVER drive AS since_last, LEAD(date) OVER drive - date AS to_next, speed = MAX(speed) OVER (PARTITION BY drive_id) AS fastest
+               date - LAG(date) OVER drive AS since_last, LEAD(date) OVER drive - date AS to_next, ROW_NUMBER() OVER (PARTITION BY drive_id ORDER BY speed DESC NULLS LAST, date) = 1 AS fastest
         FROM positions p WHERE car_id = %s AND date >= %s AND date < %s WINDOW drive AS (PARTITION BY drive_id ORDER BY date)) q
         WHERE nth = 1 OR drive_id IS NULL OR fastest OR since_last IS NULL OR to_next IS NULL OR since_last > INTERVAL '1 minute' OR to_next > INTERVAL '1 minute'
            OR id IN (SELECT position_id FROM charging_processes) ORDER BY date""",
@@ -98,7 +98,6 @@ class TeslaMatePoller:
         self.last_pos: dict[str, datetime] = {}
         self.stamps: dict[str, tuple | None] = {}  # vin -> sessions_stamp at the last rebuild
         self.on_history = None  # called with the VIN when its stored drives or charges have changed
-        self.past_new: set[str] = set()  # the cars older history came in for since the start
         self.past_more = False  # the last tick ran out of time with older history left
         self.past_done: set[str] = set()  # the cars whose older history is all in
         self.past_wait: dict[str, datetime] = {}  # vin -> when to try again after a failure
@@ -108,6 +107,8 @@ class TeslaMatePoller:
 
     def use(self, db_url: str | None, vins: list[str] | None = None) -> None:
         """A database and the cars to follow, from Settings, while running."""
+        if (db_url or "").strip() != self.db_url:  # another database may go back further
+            self.past_done, self.past_wait, self.stamps = set(), {}, {}
         self.db_url, self.vins = (db_url or "").strip(), list(vins or [])
         if not self.db_url or (self.task and not self.task.done()):
             return
@@ -345,17 +346,19 @@ class TeslaMatePoller:
         vin = car["vin"]
         if vin in self.past_done or now < self.past_wait.get(vin, now):
             return
+        wrote = False
         try:
             while time.monotonic() < until:
                 if not self.past_step(tm, car, now):
-                    if vin in self.past_done and vin in self.past_new:
-                        self.changed(vin)
                     return
-                self.past_new.add(vin)
+                wrote = True
             self.past_more = True
         except Exception as err:  # noqa: BLE001 - older history can wait; the live car cannot
             LOG.warning("teslamate history for %s: %s", vin, err)
             self.past_wait[vin] = now + timedelta(seconds=self.rebuild_every_s)
+        finally:
+            if wrote:  # once a tick: the pages fill in as it goes
+                self.changed(vin)
 
     def changed(self, vin: str) -> None:
         if self.on_history:
