@@ -207,6 +207,35 @@ def test_a_reading_each_few_seconds_is_kept_with_the_ends_the_fastest_and_the_ch
     assert teslamate_live.EVERY_S < routematch.SPARSE_GAP_S
 
 
+def test_a_drive_is_read_when_it_ends_not_when_it_begins(poller):
+    read, told = [], []
+    real = poller.rebuild
+    poller.rebuild = lambda *a: read.append(1) or real(*a)
+    poller.on_history = told.append
+    poller.tick()
+    poller.tick()
+    assert len(read) == 1, "nothing new: the timed rebuild is not due"
+    ids = "SELECT id, start_date FROM trips ORDER BY start_date"
+    before, told[:] = rows(poller, ids), []
+    with poller.mate() as tm:
+        a = NOW.replace(tzinfo=None) - 20 * M
+        d = tm.execute("INSERT INTO drives (car_id, start_date) VALUES (1, %s) RETURNING id", (a,)).fetchone()["id"]
+        for i in range(16):
+            tm.execute("INSERT INTO positions (car_id, drive_id, date, latitude, longitude, odometer, battery_level, speed) VALUES (1, %s, %s, 39.7, -89.6, %s, 70, 60)", (d, a + i * M, 5000 + i))
+    poller.tick()
+    assert len(read) == 1 and not told, "begun: not yet, or it would stand as a drive of no miles"
+    with poller.mate() as tm:
+        tm.execute("UPDATE drives SET end_date = %s WHERE id = %s", (a + 15 * M, d))
+    poller.tick()
+    assert len(read) == 2 and told == [VIN]
+    after = rows(poller, ids)
+    assert after[: len(before)] == before and len(after) == len(before) + 1, "the others keep their ids"
+    with poller.mate() as tm:
+        tm.execute("INSERT INTO charging_processes (car_id, start_date) VALUES (1, %s)", (NOW.replace(tzinfo=None),))
+    poller.tick()
+    assert len(read) == 3, "a charge is read when it begins too"
+
+
 def test_a_car_with_only_teslamate_s_history_can_be_hidden(poller, monkeypatch):
     import app
 

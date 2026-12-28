@@ -94,6 +94,7 @@ class TeslaMatePoller:
         self.interval_s, self.rebuild_every_s, self.tz = interval_s, rebuild_every_s, tz
         self.last_rebuild: dict[str, datetime] = {}
         self.last_pos: dict[str, datetime] = {}
+        self.stamps: dict[str, tuple | None] = {}  # vin -> sessions_stamp at the last rebuild
         self.on_history = None  # called with the VIN when its stored drives or charges have changed
         self.past_new: set[str] = set()  # the cars older history came in for since the start
         self.past_more = False  # the last tick ran out of time with older history left
@@ -137,6 +138,15 @@ class TeslaMatePoller:
             if r.get("start_date") is not None and r["start_date"] < since_naive:
                 r["start_date"] = since_naive
         return tables
+
+    def sessions_stamp(self, tm, car_id: int) -> tuple | None:
+        """The newest drive to end, and the newest charge to begin and to end: a different answer means there is
+        something to read. Not a drive's start: read then, it would stand as a drive of no miles until the timed rebuild."""
+        rows = tm.execute(
+            "SELECT (SELECT MAX(end_date) FROM drives WHERE car_id = %s) AS drive, c.begun, c.ended FROM (SELECT MAX(id) AS begun, MAX(end_date) AS ended FROM charging_processes WHERE car_id = %s) c",
+            (car_id, car_id),
+        ).fetchall()
+        return tuple(dict(rows[0]).values()) if rows else None
 
     def newest_position(self, tm, car_id: int) -> dict | None:
         r = tm.execute("SELECT date, latitude, longitude, odometer, battery_level, speed, drive_id FROM positions WHERE car_id = %s ORDER BY date DESC LIMIT 1", (car_id,)).fetchone()
@@ -361,12 +371,20 @@ class TeslaMatePoller:
                 except Exception as err:  # noqa: BLE001
                     LOG.warning("teslamate position for %s: %s", vin, err)
                     self.results[vin] = (self.results.get(vin, (None, None))[0], f"{type(err).__name__}: {str(err)[:120]}")
-                last = self.last_rebuild.get(vin)
-                if last is None or (now - last).total_seconds() >= self.rebuild_every_s:
+                last, stamp = self.last_rebuild.get(vin), None
+                try:
+                    stamp = self.sessions_stamp(tm, car["id"])
+                except Exception as err:  # noqa: BLE001 - the timed rebuild still comes
+                    LOG.warning("teslamate sessions for %s: %s", vin, err)
+                moved = stamp is not None and stamp != self.stamps.get(vin)
+                if last is None or moved or (now - last).total_seconds() >= self.rebuild_every_s:
                     try:
                         floor, resume = self.floors(vin)
                         tables = self.tables_since(tm, car["id"], self.open_window(vin, window_start(now, floor, resume), floor))
                         counts = self.rebuild(vin, car, tables, now, floor)
+                        self.stamps[vin] = stamp
+                        if counts and moved:
+                            self.changed(vin)
                         if counts:
                             LOG.info("teslamate rebuild %s: %s trips, %s charges, %s positions", vin, counts.get("trips"), counts.get("charging_sessions"), counts.get("cc_positions"))
                     except Exception as err:  # noqa: BLE001
