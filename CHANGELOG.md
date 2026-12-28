@@ -4,6 +4,8 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+### Added
+- **TeslaMate's whole history, by itself:** following a TeslaMate database now also brings in what it logged before, for the cars you follow, in the background, newest first, up to what another source already holds ([sources.md](docs/sources.md)).
 ### Changed
 - **TeslaMate's positions take far less room:** one each five seconds is kept instead of several a second.
 

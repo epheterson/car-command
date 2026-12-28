@@ -7,6 +7,10 @@ reads that database the way the TeslaFi poller reads its feed, replays a rolling
 into Car Command's own tables under one import id per car, and writes the newest
 position each minute so the Now page is live. Nothing is written to TeslaMate.
 
+What TeslaMate logged before Car Command followed it comes in behind that, a month at a
+time and backwards, for the followed cars only: always before the earliest thing any
+source has stored for the car, so nothing is written twice.
+
 TESLAMATE_DB_URL in stack/.env points at it (postgresql://teslamate:…@host:5432/teslamate).
 """
 
@@ -14,17 +18,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import history_writer
-from history import fill_after_import, write_history
+from history import _t, fill_after_import, first_logged, write_history
 from teslafi_import import USABLE_KWH
 from teslamate_import import replay_tables, samples_from_tables
 
 LOG = logging.getLogger("carcommand.teslamate")
 DEFAULT_TZ = ZoneInfo("America/Los_Angeles")
 WINDOW = timedelta(hours=36)
+PAST_STEP = timedelta(days=30)  # a busy month is some 50,000 positions once thinned
+PAST_BUDGET_S = 30  # how long one tick may spend on older history, so the newest position stays a minute old
 
 # TeslaMate keeps several positions a second; one each few seconds draws the same line in a fifteenth of the
 # rows. Under routematch.SPARSE_GAP_S, or every drive would be matched to the roads as a sparse source's are.
@@ -49,6 +56,11 @@ TABLES = {
 
 def import_id(vin: str) -> str:
     return f"teslamate-live:{vin}"
+
+
+def past_id(vin: str, start: datetime) -> str:
+    """One import a stretch of older history: a rolling import's own id would clear every later stretch with it."""
+    return f"teslamate-past:{vin}:{start:%Y-%m-%dT%H%M%S}"
 
 
 def model_name(car: dict) -> str | None:
@@ -82,6 +94,11 @@ class TeslaMatePoller:
         self.interval_s, self.rebuild_every_s, self.tz = interval_s, rebuild_every_s, tz
         self.last_rebuild: dict[str, datetime] = {}
         self.last_pos: dict[str, datetime] = {}
+        self.on_history = None  # called with the VIN when its stored drives or charges have changed
+        self.past_new: set[str] = set()  # the cars older history came in for since the start
+        self.past_more = False  # the last tick ran out of time with older history left
+        self.past_done: set[str] = set()  # the cars whose older history is all in
+        self.past_wait: dict[str, datetime] = {}  # vin -> when to try again after a failure
         self.task: asyncio.Task | None = None
         self.vins: list[str] = []  # the cars to follow; empty follows every car in the database
         self.results: dict[str, tuple[datetime | None, str | None]] = {}  # vin -> (last success, last error), for Settings
@@ -205,9 +222,128 @@ class TeslaMatePoller:
         self.last_pos[vin] = at
         return True
 
+    # ---- older history
+    def past_from(self, tm, vin: str, car_id: int) -> datetime | None:
+        """Where the next stretch of older history ends: everything from there on is stored. None while
+        a drive or charge that began before the live window is still going, or before the first rebuild."""
+        with self.connect() as conn:
+            kept = _t(conn.execute("SELECT value FROM cc_state WHERE key = %s", (f"teslamate_past:{vin}",)).fetchone())
+            first = _t(conn.execute("SELECT MIN(first_at) FROM cc_imports WHERE vin = %s", (vin,)).fetchone())[0]
+            mine = _t(conn.execute("SELECT first_at FROM cc_imports WHERE id = %s", (import_id(vin),)).fetchone())
+            logged = None if kept else first_logged(conn, vin)
+        if kept:
+            reached = datetime.fromisoformat(kept[0])
+            return min(reached, first) if first else reached  # a file loaded since holds its own time
+        if mine is None or first is None:
+            return None
+        hi = min(first, logged) if logged else first
+        if hi < mine[0]:
+            return hi  # another source holds what came before
+        # the first live window opened wherever 36 hours back was: a drive or charge it cut is read whole
+        while True:
+            over = [e for s, e in self.sessions(tm, car_id, hi, hi) if s < hi]
+            if any(e is None for e in over):
+                return None
+            if not over:
+                return hi
+            hi = max(over) + history_writer.CUT
+
+    def sessions(self, tm, car_id: int, a: datetime, b: datetime) -> list[tuple[datetime, datetime | None]]:
+        """TeslaMate's drives and charges touching [a, b], as (start, end) in UTC; no end for one still going.
+        TeslaMate never closes some of them: one with a later one after it, or days old, is over, not under way."""
+        lo, hi = (t.astimezone(timezone.utc).replace(tzinfo=None) for t in (a, b))
+        rows = []
+        for table in ("drives", "charging_processes"):
+            rows += tm.execute(
+                f"SELECT start_date, end_date FROM (SELECT start_date, COALESCE(end_date, CASE WHEN start_date < %s OR EXISTS (SELECT 1 FROM {table} n WHERE n.car_id = t.car_id AND n.start_date > t.start_date)"
+                f" THEN start_date END) AS end_date FROM {table} t WHERE car_id = %s AND start_date <= %s) s WHERE end_date >= %s OR end_date IS NULL",
+                (datetime.now(timezone.utc).replace(tzinfo=None) - history_writer.LOOK_BACK, car_id, hi, lo),
+            ).fetchall()
+        return [(r["start_date"].replace(tzinfo=timezone.utc), r["end_date"].replace(tzinfo=timezone.utc) if r["end_date"] else None) for r in rows]
+
+    def past_start(self, tm, car_id: int, hi: datetime) -> datetime | None:
+        """Where the stretch ending at `hi` opens: PAST_STEP back, moved to just before a drive (the car awake,
+        no sleep cut in two) and clear of every drive and charge. None when TeslaMate has nothing before `hi`."""
+        naive = lambda t: t.astimezone(timezone.utc).replace(tzinfo=None)  # noqa: E731
+        first = tm.execute(
+            "SELECT LEAST((SELECT MIN(start_date) FROM drives WHERE car_id = %s), (SELECT MIN(start_date) FROM charging_processes WHERE car_id = %s), (SELECT MIN(start_date) FROM states WHERE car_id = %s)) AS t",
+            (car_id, car_id, car_id),
+        ).fetchone()["t"]
+        if first is None or first >= naive(hi):
+            return None
+        lo = hi - PAST_STEP
+        drive = tm.execute("SELECT MAX(start_date) AS t FROM drives WHERE car_id = %s AND start_date <= %s", (car_id, naive(lo))).fetchone()["t"]
+        if drive is None:
+            return first.replace(tzinfo=timezone.utc)
+        lo = drive.replace(tzinfo=timezone.utc)
+        busy = [(s, e or s) for s, e in self.sessions(tm, car_id, lo - history_writer.LOOK_BACK, lo)]
+        return max(history_writer.boundary(lo, busy), first.replace(tzinfo=timezone.utc))
+
+    def tables_between(self, tm, car_id: int, lo: datetime, hi: datetime) -> dict[str, list[dict]]:
+        tables = self.tables_since(tm, car_id, lo, hi)
+        last = (hi - history_writer.CUT).astimezone(timezone.utc).replace(tzinfo=None)
+        for r in tables["states"]:  # only its part inside the stretch, or it would run over what is stored after
+            r["end_date"] = min(r["end_date"] or last, last)
+        return tables
+
+    def past_step(self, tm, car: dict, now: datetime) -> bool:
+        """Bring in the stretch before what is stored. True while there may be more."""
+        vin = car["vin"]
+        hi = self.past_from(tm, vin, car["id"])
+        if hi is None:
+            return False
+        lo = self.past_start(tm, car["id"], hi)
+        if lo is None:
+            self.past_done.add(vin)
+            LOG.info("teslamate history %s: all of it is in", vin)
+            return False
+        tables = self.tables_between(tm, car["id"], lo, hi)
+        name, model = car.get("name") or vin, model_name(car)
+        out = replay_tables(tables, vin, name) if tables["positions"] or tables["states"] or tables["charges"] else None
+        del tables
+        with self.connect() as conn:
+            history_writer.lock(conn, vin)
+            if history_writer.writes(conn, vin, "teslamate") is False:
+                conn.commit()
+                return False  # another source writes this car's history
+            conn.execute(
+                "INSERT INTO cc_state (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+                (f"teslamate_past:{vin}", lo.isoformat()),
+            )
+            if out and out["rows"]:
+                # the live window's own readings of a drive it had cut: this stretch holds all of it
+                conn.execute("DELETE FROM cc_positions WHERE import_id = %s AND at < %s", (import_id(vin), hi))
+                conn.execute("DELETE FROM cc_software WHERE import_id = %s AND seen_at < %s", (import_id(vin), hi))
+                counts = write_history(conn, vin, name, "Tesla", model, USABLE_KWH.get(model or ""), out, past_id(vin, lo), "teslamate past", self.tz, rolling=True)
+                fill_after_import(conn, vin, self.tz)
+                LOG.info("teslamate history %s back to %s: %s trips, %s charges, %s positions", vin, lo.date(), counts.get("trips"), counts.get("charging_sessions"), counts.get("cc_positions"))
+            conn.commit()
+        return True
+
+    def past(self, tm, car: dict, now: datetime, until: float) -> None:
+        vin = car["vin"]
+        if vin in self.past_done or now < self.past_wait.get(vin, now):
+            return
+        try:
+            while time.monotonic() < until:
+                if not self.past_step(tm, car, now):
+                    if vin in self.past_done and vin in self.past_new:
+                        self.changed(vin)
+                    return
+                self.past_new.add(vin)
+            self.past_more = True
+        except Exception as err:  # noqa: BLE001 - older history can wait; the live car cannot
+            LOG.warning("teslamate history for %s: %s", vin, err)
+            self.past_wait[vin] = now + timedelta(seconds=self.rebuild_every_s)
+
+    def changed(self, vin: str) -> None:
+        if self.on_history:
+            self.on_history(vin)
+
     # ---- the loop
     def tick(self) -> None:
-        now = datetime.now(timezone.utc)
+        now, until = datetime.now(timezone.utc), time.monotonic() + PAST_BUDGET_S
+        self.past_more = False
         try:
             tm_conn = self.connect_teslamate()
         except Exception:
@@ -235,6 +371,9 @@ class TeslaMatePoller:
                             LOG.info("teslamate rebuild %s: %s trips, %s charges, %s positions", vin, counts.get("trips"), counts.get("charging_sessions"), counts.get("cc_positions"))
                     except Exception as err:  # noqa: BLE001
                         LOG.warning("teslamate rebuild failed for %s: %s", vin, err)
+            for car in self.followed(self.cars(tm)):  # after every car's live part
+                if car["vin"] in self.last_rebuild:
+                    self.past(tm, car, now, until)
 
     async def run(self) -> None:
         while True:
@@ -242,7 +381,7 @@ class TeslaMatePoller:
                 await asyncio.to_thread(self.tick)
             except Exception as err:  # noqa: BLE001
                 LOG.warning("teslamate tick failed: %s", err)
-            await asyncio.sleep(self.interval_s)
+            await asyncio.sleep(1 if self.past_more else self.interval_s)
 
     def start(self) -> None:
         if not self.db_url:

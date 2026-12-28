@@ -175,7 +175,7 @@ def first_logged(conn, vin: str) -> datetime | None:
 
 
 # The filenames the rolling writers give their imports: a live source, not a file someone loaded.
-LIVE_IMPORTS = ("tesla stream", "teslafi feed", "teslafi history", "teslamate live")
+LIVE_IMPORTS = ("tesla stream", "teslafi feed", "teslafi history", "teslamate live", "teslamate past")
 
 
 def live_since(conn, vin: str) -> datetime | None:

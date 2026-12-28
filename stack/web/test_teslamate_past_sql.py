@@ -1,5 +1,7 @@
-"""TeslaMate's positions as they are read, thinned, against a real Postgres (pgserver)."""
+"""TeslaMate's older history, brought in behind the live window a month at a time, against a real Postgres (pgserver):
+every drive, charge and position once, nothing another source holds touched, and the live window left as it was."""
 
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -7,7 +9,7 @@ import pytest
 import history
 import recorder
 import teslamate_live
-from teslamate_live import TeslaMatePoller
+from teslamate_live import TeslaMatePoller, import_id
 
 pgserver = pytest.importorskip("pgserver")
 psycopg = pytest.importorskip("psycopg")
@@ -83,6 +85,106 @@ def fill(tm) -> None:
         )
 
 
+def live(p) -> None:
+    """The first rebuild, as tick does it: the last 36 hours."""
+    with p.mate() as tm:
+        assert p.rebuild(VIN, CAR, p.tables_since(tm, 1, NOW - teslamate_live.WINDOW), NOW, None)
+
+
+def all_of_it(p) -> int:
+    steps = 0
+    with p.mate() as tm:
+        while p.past_step(tm, CAR, NOW):
+            steps += 1
+            assert steps < 50
+    return steps
+
+
+def rows(p, sql, *args):
+    with p.ours() as c:
+        return c.execute(sql, args).fetchall()
+
+
+def test_every_drive_charge_and_position_comes_in_once(poller):
+    live(poller)
+    assert len(rows(poller, "SELECT 1 FROM trips")) == 1, "the live window alone: the drive it cut"
+    assert all_of_it(poller) >= 1 and VIN in poller.past_done
+    trips = rows(poller, "SELECT start_date, destination_date, destination_odometer - start_odometer AS miles FROM trips ORDER BY start_date")
+    assert len(trips) == 35 and all(t["destination_date"] - t["start_date"] == 30 * M for t in trips), "the one the live window cut is whole again"
+    assert max(t["miles"] for t in trips) - min(t["miles"] for t in trips) < 0.01
+    charges = rows(poller, "SELECT session_start_date, session_end_date, session_position_latitude AS lat FROM charging_sessions")
+    assert len(charges) == 11 and all(c["lat"] is not None and c["session_end_date"] - c["session_start_date"] == 2 * H for c in charges)
+    pos = rows(poller, "SELECT COUNT(*) AS n, COUNT(DISTINCT at) AS d FROM cc_positions")[0]
+    assert pos["n"] == pos["d"] == 35 * 31
+    over = "SELECT COUNT(*) AS n FROM states a JOIN states b ON a.id < b.id AND a.first_date < b.last_date AND b.first_date < a.last_date"
+    assert rows(poller, over)[0]["n"] == 0, "no stretch lies over another"
+
+
+def test_the_live_window_goes_on_after_it_and_a_second_pass_finds_nothing(poller):
+    live(poller)
+    all_of_it(poller)
+    held = "SELECT (SELECT COUNT(*) FROM trips) AS t, (SELECT COUNT(*) FROM charging_sessions) AS c, (SELECT COUNT(*) FROM cc_positions) AS p"
+    before = rows(poller, held)
+    floor, resume = poller.floors(VIN)
+    with poller.mate() as tm:
+        start = poller.open_window(VIN, teslamate_live.window_start(NOW, floor, resume), floor)
+        poller.rebuild(VIN, CAR, poller.tables_since(tm, 1, start), NOW, floor)
+    poller.past_done.clear()  # a restart
+    assert all_of_it(poller) == 0
+    assert rows(poller, held) == before
+    assert history.live_since(poller.ours(), VIN) <= NOW - 35 * 24 * H, "a file loaded later stops where this history starts"
+
+
+def test_what_another_source_holds_is_left_alone(poller):
+    live(poller)
+    edge = NOW - 20 * 24 * H
+    with poller.ours() as c:
+        c.execute("INSERT INTO cc_imports (id, vin, filename, rows, first_at, last_at) VALUES ('export', %s, 'export.csv', 1, %s, %s)", (VIN, edge, edge + 5 * 24 * H))
+        c.execute("INSERT INTO trips (vin, start_date, destination_date) VALUES (%s, %s, %s)", (VIN, edge + H, edge + 2 * H))
+    all_of_it(poller)
+    got = [r["start_date"] for r in rows(poller, "SELECT start_date FROM trips ORDER BY start_date")]
+    with poller.mate() as tm:
+        older = [r["start_date"].replace(tzinfo=timezone.utc) for r in tm.execute("SELECT start_date FROM drives WHERE start_date < %s ORDER BY start_date", (edge.replace(tzinfo=None),)).fetchall()]
+    assert len(older) > 10 and got[:-2] == older and got[-2] == edge + H, "everything before it, and nothing between it and the live window"
+
+
+def test_one_tick_spends_only_so_long_and_a_failure_waits_its_turn(poller, monkeypatch):
+    live(poller)
+    with poller.mate() as tm:
+        poller.past(tm, CAR, NOW, time.monotonic() - 1)
+        assert len(rows(poller, "SELECT 1 FROM cc_imports")) == 1, "no time left: nothing read"
+        asked = []
+        monkeypatch.setattr(poller, "past_step", lambda *a: asked.append(1) or 1 / 0)
+        poller.past(tm, CAR, NOW, time.monotonic() + 5)
+        poller.past(tm, CAR, NOW + M, time.monotonic() + 5)
+        poller.past(tm, CAR, NOW + 11 * M, time.monotonic() + 5)
+    assert len(asked) == 2, "tried again only once the wait was over"
+
+
+def test_nothing_is_read_before_the_live_window_is_in_nor_for_a_car_another_source_writes(poller):
+    with poller.mate() as tm:
+        assert poller.past_step(tm, CAR, NOW) is False and VIN not in poller.past_done
+    live(poller)
+    with poller.ours() as c:
+        c.execute("INSERT INTO cc_state VALUES (%s, 'teslafi')", (f"history_writer:{VIN}",))
+    with poller.mate() as tm:
+        assert poller.past_step(tm, CAR, NOW) is False
+    assert [r["id"] for r in rows(poller, "SELECT id FROM cc_imports")] == [import_id(VIN)]
+
+
+def test_sessions_teslamate_never_closed_do_not_hold_it_up_but_one_under_way_does(poller):
+    old = NOW.replace(tzinfo=None) - 60 * 24 * H
+    with poller.mate() as tm:
+        for table in ("drives", "charging_processes"):
+            tm.execute(f"INSERT INTO {table} (car_id, start_date) VALUES (1, %s), (1, %s)", (old, old + 40 * 24 * H + 7 * M))
+    live(poller)
+    all_of_it(poller)
+    assert VIN in poller.past_done and len(rows(poller, "SELECT 1 FROM trips")) == 35
+    with poller.mate() as tm:
+        tm.execute("INSERT INTO charging_processes (car_id, start_date) VALUES (1, %s)", (NOW.replace(tzinfo=None) - H,))
+        assert [e for _s, e in poller.sessions(tm, 1, NOW, NOW)] == [None]
+
+
 def test_a_reading_each_few_seconds_is_kept_with_the_ends_the_fastest_and_the_charge_s_place(poller):
     a, S = NOW.replace(tzinfo=None) - 10 * H, timedelta(seconds=1)
     with poller.mate() as tm:
@@ -103,3 +205,41 @@ def test_a_reading_each_few_seconds_is_kept_with_the_ends_the_fastest_and_the_ch
     import routematch
 
     assert teslamate_live.EVERY_S < routematch.SPARSE_GAP_S
+
+
+def test_a_car_with_only_teslamate_s_history_can_be_hidden(poller, monkeypatch):
+    import app
+
+    live(poller)
+    all_of_it(poller)
+    monkeypatch.setattr(app, "db", poller.ours)
+    monkeypatch.setattr(app, "garage", dict)
+    monkeypatch.setattr(app, "UNFOLLOWED", {VIN})
+    app._cache.clear()
+    assert app.hidden_cars() == {VIN}
+    with poller.ours() as c:
+        c.execute("INSERT INTO cc_imports (id, vin, filename, rows, first_at, last_at) VALUES ('export', %s, 'export.csv', 1, %s, %s)", (VIN, NOW, NOW))
+    app._cache.clear()
+    assert app.hidden_cars() == set(), "another import knows it"
+
+
+def test_what_the_pages_kept_from_before_is_read_again():
+    import app
+
+    now = datetime.now(timezone.utc)
+    app._cache.clear()
+    for k in ("today", "place_stays", "recent_efficiency", f"top_routes:{VIN}:90", f"charge_heat:{VIN}", f"calbat:{VIN}:2026-09:False", "settings"):
+        app._cache[k] = (now, 1)
+    app._driveprint_cache[VIN] = (now, [])
+    app.history_changed(VIN)
+    assert list(app._cache) == ["settings"] and VIN not in app._driveprint_cache
+    app._cache.clear()
+
+
+def test_older_history_left_when_time_runs_out_goes_on_without_the_minute_s_wait(poller, monkeypatch):
+    live(poller)
+    with poller.mate() as tm:
+        poller.past(tm, CAR, NOW, time.monotonic() - 1)
+    assert poller.past_more
+    poller.tick()
+    assert VIN in poller.past_done and not poller.past_more
