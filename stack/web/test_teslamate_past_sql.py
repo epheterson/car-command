@@ -145,7 +145,35 @@ def test_what_another_source_holds_is_left_alone(poller):
     got = [r["start_date"] for r in rows(poller, "SELECT start_date FROM trips ORDER BY start_date")]
     with poller.mate() as tm:
         older = [r["start_date"].replace(tzinfo=timezone.utc) for r in tm.execute("SELECT start_date FROM drives WHERE start_date < %s ORDER BY start_date", (edge.replace(tzinfo=None),)).fetchall()]
-    assert len(older) > 10 and got[:-2] == older and got[-2] == edge + H, "everything before it, and nothing between it and the live window"
+        since = [
+            r["start_date"].replace(tzinfo=timezone.utc)
+            for r in tm.execute("SELECT start_date FROM drives WHERE start_date > %s ORDER BY start_date", ((edge + 5 * 24 * H).replace(tzinfo=None),)).fetchall()
+        ]
+    assert len(older) > 10 and len(since) > 10 and got == older + [edge + H] + since, "everything before it and since it ended, and nothing of TeslaMate's inside it"
+    assert VIN in poller.past_done
+
+
+def test_a_drive_the_file_ends_inside_stays_as_the_file_has_it(poller):
+    live(poller)
+    with poller.mate() as tm:
+        a = tm.execute("SELECT start_date FROM drives ORDER BY start_date OFFSET 10 LIMIT 1").fetchone()["start_date"].replace(tzinfo=timezone.utc)
+    with poller.ours() as c:
+        c.execute("INSERT INTO cc_imports (id, vin, filename, rows, first_at, last_at) VALUES ('export', %s, 'export.csv', 1, %s, %s)", (VIN, a - 60 * 24 * H, a + 10 * M))
+        c.execute("INSERT INTO trips (vin, start_date, destination_date) VALUES (%s, %s, %s)", (VIN, a, a + 10 * M))
+    all_of_it(poller)
+    got = rows(poller, "SELECT start_date, destination_date FROM trips ORDER BY start_date")
+    assert len(got) == 25 and got[0]["destination_date"] == a + 10 * M and got[1]["start_date"] == a + 24 * H
+
+
+def test_a_file_that_ends_inside_the_last_stretch_leaves_nothing_to_read(poller):
+    live(poller)
+    first = rows(poller, "SELECT first_at FROM cc_imports")[0]["first_at"]
+    with poller.mate() as tm:  # one charge from before the file's end to past the live window's start
+        tm.execute("DELETE FROM drives; DELETE FROM charging_processes")
+        tm.execute("INSERT INTO charging_processes (car_id, start_date, end_date) VALUES (1, %s, %s)", ((first - 5 * H).replace(tzinfo=None), (first - M).replace(tzinfo=None)))
+    with poller.ours() as c:
+        c.execute("INSERT INTO cc_imports (id, vin, filename, rows, first_at, last_at) VALUES ('export', %s, 'export.csv', 1, %s, %s)", (VIN, first - 90 * 24 * H, first - 4 * H))
+    assert all_of_it(poller) < 5 and VIN in poller.past_done
 
 
 def test_one_tick_spends_only_so_long_and_a_failure_waits_its_turn(poller, monkeypatch):

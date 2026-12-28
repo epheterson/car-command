@@ -8,8 +8,8 @@ into Car Command's own tables under one import id per car, and writes the newest
 position each minute so the Now page is live. Nothing is written to TeslaMate.
 
 What TeslaMate logged before Car Command followed it comes in behind that, a month at a
-time and backwards, for the followed cars only: always before the earliest thing any
-source has stored for the car, so nothing is written twice.
+time and backwards, for the followed cars only, around whatever another source or a
+file holds, so nothing is written twice.
 
 TESLAMATE_DB_URL in stack/.env points at it (postgresql://teslamate:…@host:5432/teslamate).
 """
@@ -32,6 +32,8 @@ DEFAULT_TZ = ZoneInfo("America/Los_Angeles")
 WINDOW = timedelta(hours=36)
 PAST_STEP = timedelta(days=30)  # a busy month is some 50,000 positions once thinned
 PAST_BUDGET_S = 30  # how long one tick may spend on older history, so the newest position stays a minute old
+
+TOUCHING = timedelta(hours=1)  # an import that ends this close to where the next begins leaves nothing out between them
 
 # TeslaMate keeps several positions a second; one each few seconds draws the same line in a fifteenth of the
 # rows. Under routematch.SPARSE_GAP_S, or every drive would be matched to the roads as a sparse source's are.
@@ -233,29 +235,31 @@ class TeslaMatePoller:
         return True
 
     # ---- older history
-    def past_from(self, tm, vin: str, car_id: int) -> datetime | None:
-        """Where the next stretch of older history ends: everything from there on is stored. None while
+    def past_from(self, tm, vin: str, car_id: int) -> tuple[datetime | None, datetime | None]:
+        """Where the next stretch of older history ends (everything from there on is stored), and where the
+        import before it ends: a file loaded years ago holds its own time, not the time since. No end while
         a drive or charge that began before the live window is still going, or before the first rebuild."""
         with self.connect() as conn:
             kept = _t(conn.execute("SELECT value FROM cc_state WHERE key = %s", (f"teslamate_past:{vin}",)).fetchone())
-            first = _t(conn.execute("SELECT MIN(first_at) FROM cc_imports WHERE vin = %s", (vin,)).fetchone())[0]
+            held = [_t(r) for r in conn.execute("SELECT first_at, last_at FROM cc_imports WHERE vin = %s AND first_at IS NOT NULL AND last_at IS NOT NULL", (vin,)).fetchall()]
             mine = _t(conn.execute("SELECT first_at FROM cc_imports WHERE id = %s", (import_id(vin),)).fetchone())
             logged = None if kept else first_logged(conn, vin)
-        if kept:
-            reached = datetime.fromisoformat(kept[0])
-            return min(reached, first) if first else reached  # a file loaded since holds its own time
-        if mine is None or first is None:
-            return None
-        hi = min(first, logged) if logged else first
-        if hi < mine[0]:
-            return hi  # another source holds what came before
+        if mine is None or mine[0] is None:
+            return None, None
+        hi = datetime.fromisoformat(kept[0]) if kept else min(mine[0], logged or mine[0])
+        for a, b in sorted(held, key=lambda r: r[1], reverse=True):
+            if a < hi <= b + TOUCHING:
+                hi = a
+        floor = max((b for _a, b in held if b + TOUCHING < hi), default=None)
+        if kept or hi < mine[0]:
+            return hi, floor
         # the first live window opened wherever 36 hours back was: a drive or charge it cut is read whole
         while True:
             over = [e for s, e in self.sessions(tm, car_id, hi, hi) if s < hi]
             if any(e is None for e in over):
-                return None
+                return None, None
             if not over:
-                return hi
+                return hi, floor
             hi = max(over) + history_writer.CUT
 
     def sessions(self, tm, car_id: int, a: datetime, b: datetime) -> list[tuple[datetime, datetime | None]]:
@@ -296,10 +300,13 @@ class TeslaMatePoller:
             r["end_date"] = min(r["end_date"] or last, last)
         return tables
 
+    def keep_reached(self, conn, vin: str, at: datetime) -> None:
+        conn.execute("INSERT INTO cc_state (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (f"teslamate_past:{vin}", at.isoformat()))
+
     def past_step(self, tm, car: dict, now: datetime) -> bool:
         """Bring in the stretch before what is stored. True while there may be more."""
         vin = car["vin"]
-        hi = self.past_from(tm, vin, car["id"])
+        hi, floor = self.past_from(tm, vin, car["id"])
         if hi is None:
             return False
         lo = self.past_start(tm, car["id"], hi)
@@ -307,6 +314,13 @@ class TeslaMatePoller:
             self.past_done.add(vin)
             LOG.info("teslamate history %s: all of it is in", vin)
             return False
+        if floor and lo <= floor:  # up to that import and no further; a drive or charge it ends inside stays as it has it
+            lo = max([floor] + [e or hi for s, e in self.sessions(tm, car["id"], floor, floor)]) + history_writer.CUT
+            if lo >= hi:
+                with self.connect() as conn:
+                    self.keep_reached(conn, vin, floor)
+                    conn.commit()
+                return True
         tables = self.tables_between(tm, car["id"], lo, hi)
         name, model = car.get("name") or vin, model_name(car)
         out = replay_tables(tables, vin, name) if tables["positions"] or tables["states"] or tables["charges"] else None
@@ -316,10 +330,7 @@ class TeslaMatePoller:
             if history_writer.writes(conn, vin, "teslamate") is False:
                 conn.commit()
                 return False  # another source writes this car's history
-            conn.execute(
-                "INSERT INTO cc_state (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-                (f"teslamate_past:{vin}", lo.isoformat()),
-            )
+            self.keep_reached(conn, vin, lo)
             if out and out["rows"]:
                 # the live window's own readings of a drive it had cut: this stretch holds all of it
                 conn.execute("DELETE FROM cc_positions WHERE import_id = %s AND at < %s", (import_id(vin), hi))
