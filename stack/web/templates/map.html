@@ -53,19 +53,24 @@ document.addEventListener("DOMContentLoaded", function () {
   var hidden = CCView.decodeIds(q.x);
   order.forEach(function (v) { if (hidden.indexOf(CCView.tail(v)) >= 0) on.cars[v] = false; });
   // a layer with nothing in it says so, above the map: an empty map alone looks like one that did not load
-  var monthIn = false, before = {{ (since is not none and since and window.end <= since)|tojson }};
+  var monthIn = false, monthLost = false, before = {{ (since is not none and since and window.end <= since)|tojson }};
   function anyOn(by) { return Object.keys(by).some(carOn); }
   function empties() {
     var says = [], old = false;
-    if (on.heat && heatPts && !heatPts.some(function (c) { return carOn(order[c[3]] || "car"); })) says.push(heatPts.length ? "No charges for the cars shown." : "No charges recorded yet.");
-    else if (on.heat && heatPts) says.push("Where it charges covers all time, so the month picker is off.");
-    if (on.charges && !on.heat && monthIn && !anyOn(routes) && !anyOn(charges)) { says.push("No drives or charges in {{ window.label }}."); old = before; }
+    if (on.heat && heatPts && !heatPts.some(function (c) { return carOn(order[c[3]] || "car"); })) says.push(heatPts.length ? "No charges for the cars shown." : "No charges to show yet.");
+    if (on.heat) says.push("Where it charges covers all time, so the month picker is off.");
+    else if (on.charges && monthLost) says.push("The drives of {{ window.label }} did not load.");
+    else if (on.charges && monthIn && !anyOn(routes) && !anyOn(charges)) {
+      var held = Object.keys(routes).length + Object.keys(charges).length;
+      says.push(held ? "No drives or charges for the cars shown." : "No drives or charges to show in {{ window.label }}.");
+      old = before && !held;
+    }
     if (on.cells && cells && !anyOn(cells)) says.push(Object.keys(cells).length ? "No positions for the cars shown." : "No positions recorded yet.");
     var p = document.getElementById("map-empty");
     p.textContent = says.join(" ");
     if (old) {
       p.appendChild(document.createTextNode(" Readings here start in {{ since|local('%B %Y') if since else '' }}; older history comes in on "));
-      var a = document.createElement("a"); a.href = "{{ root }}/settings/cars"; a.textContent = "Settings › Cars and sources"; p.appendChild(a); p.appendChild(document.createTextNode("."));
+      var a = document.createElement("a"); a.href = "{{ root }}/settings/cars{{ q }}"; a.textContent = "Settings › Cars and sources"; p.appendChild(a); p.appendChild(document.createTextNode("."));
     }
     p.hidden = !says.length;
   }
@@ -130,7 +135,7 @@ document.addEventListener("DOMContentLoaded", function () {
     sync();
     if (all.length && !pinned) map.fitBounds(all, { padding: [24, 24] });
     fitted();
-  }).catch(function () { if (all.length && !pinned) map.fitBounds(all, { padding: [24, 24] }); fitted(); });
+  }).catch(function () { monthLost = true; empties(); if (all.length && !pinned) map.fitBounds(all, { padding: [24, 24] }); fitted(); });
   function loadCells(done) {
     // the mark pulls in while every place the cars have been is gathered (several seconds on a long history)
     var note = document.getElementById("map-note"), tpl = document.getElementById("cc-wait");
