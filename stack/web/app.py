@@ -440,7 +440,7 @@ def hidden_cars() -> set[str]:
 
     def load():
         with db() as conn:
-            rows = conn.execute("SELECT DISTINCT vin FROM cc_imports WHERE vin = ANY(%s) AND id <> 'teslamate-live:' || vin", (cars,)).fetchall()
+            rows = conn.execute("SELECT DISTINCT vin FROM cc_imports WHERE vin = ANY(%s) AND id NOT LIKE 'teslamate-%%'", (cars,)).fetchall()
         return set(cars) - {r["vin"] for r in rows}
 
     # kept by the cars asked about, so a look begun before Follow changed never answers for after it
@@ -1242,6 +1242,18 @@ def place_arrivals() -> list[tuple]:
 
     hidden = hidden_cars()  # left out of what is kept, not before: a car shown again has its stays at once
     return [a for a in cached("place_arrivals", 600, load) if a[0] not in hidden]
+
+
+HISTORY_CACHES = ("today", "energy_today", "place_arrivals", "place_stays", "nav_rows", "place_nav", "vehicle_energy", "recent_efficiency", "rated_mile_years", "car_efficiency")
+
+
+def history_changed(vin: str) -> None:
+    """A car's stored drives or charges changed: the maps, places and calendar figures kept from before are read again."""
+    _driveprint_cache.pop(vin, None)
+    _driveprint_body.clear()
+    for k in list(_cache):
+        if k in HISTORY_CACHES or k.startswith(("charge_heat:", "calbat:", "live-last-drive:", "top_routes:", "route_lines:", "sun_months:", "tires:", "record_thumb:")):
+            _cache.pop(k, None)
 
 
 def place_stays() -> dict[int, dict]:
@@ -12114,6 +12126,7 @@ recorder.other_vins = lambda first: [vin for vin in (_cache.get("garage_tree") o
 recorder.connector_lost = lambda: bool(_cache.get("connector_seen") and _cache.get("connector_down"))
 teslafi = TeslaFiPoller(os.environ.get("TESLAFI_TOKENS", "").split(","), connect=db, tz=TZ)
 teslamate = TeslaMatePoller(os.environ.get("TESLAMATE_DB_URL"), connect=db, tz=TZ)
+teslamate.on_history = history_changed
 # The cars' own stream: listens only once the stream address is set and a car is started on Connect Tesla.
 TESLA_STREAM_HOST = os.environ.get("TESLA_STREAM_HOST", "").strip()
 tesla_stream_worker = tesla_live.TeslaStream(connect=db, url=(os.environ.get("TESLA_STREAM_ZMQ", "").strip() or None) if TESLA_STREAM_HOST else None, tz=TZ)

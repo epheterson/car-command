@@ -37,7 +37,7 @@ class Garage:
 
     def execute(self, sql, args=()):
         self.asked.append(sql)
-        if "FROM cc_imports" in sql and "<> 'teslamate-live:'" in sql:
+        if "FROM cc_imports" in sql and "NOT LIKE 'teslamate-%%'" in sql:
             return Rows([{"vin": v} for v in args[0] if v == CHARLIE])
         if "FROM vehicles WHERE vin <> ALL" in sql:
             return Rows([{"vin": v} for v in NAMES if v not in args[0]])

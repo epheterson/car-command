@@ -4,6 +4,12 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+### Added
+- **TeslaMate's whole history, by itself:** following a TeslaMate database now also brings in what it logged before, for the cars you follow, in the background, newest first, leaving alone the time another source already holds ([sources.md](docs/sources.md)).
+### Changed
+- **A finished drive or charge from TeslaMate shows within about a minute** instead of up to ten, on the Calendar, Statistics and the Map.
+- **TeslaMate's positions take far less room:** one each five seconds is kept instead of several a second.
+
 ## [0.3.2] - 2026-12-27
 
 ### Highlights

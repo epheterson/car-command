@@ -555,7 +555,7 @@ def load_teslamate_car(connect, tm_connect):
         from datetime import datetime as dt
         from teslafi_import import USABLE_KWH
         from teslamate_import import replay_tables
-        from teslamate_live import TABLES, model_name
+        from teslamate_live import FOREVER, TABLES, model_name
 
         if not url:
             raise Skip("The database address was not kept; start again.")
@@ -565,7 +565,7 @@ def load_teslamate_car(connect, tm_connect):
         with tm_connect(url) as tm:
             for i, (table, sql) in enumerate(TABLES.items()):
                 progress(i * 60 / len(TABLES), f"Reading {name}: {table.replace('_', ' ')}")
-                tables[table] = [dict(r) for r in tm.execute(sql, (car["id"], since)).fetchall()]
+                tables[table] = [dict(r) for r in tm.execute(sql, (car["id"], since, FOREVER)).fetchall()]
         progress(65, f"Replaying {name}")
         out = replay_tables(tables, vin, name)
         del tables
