@@ -7,20 +7,24 @@
   function tone(i) { return (css.getPropertyValue("--spd" + i) || "").trim() || "#7A52C7"; }
   function band(v, steps) { if (v === null || v === undefined) return null; var b = 0; for (var i = 1; i < steps.length; i++) if (v >= steps[i]) b = i; return b; }
 
+  var QUIET = 600;  // seconds between two readings past which the line from one to the other is not the road (driverebuild.GAP)
   // the route as runs of one speed band, each its own line over one casing; a reading with no
-  // speed keeps the band before it
+  // speed keeps the band before it, and a silence is dashed
   function painter(pts, steps) {
     return function (map, ll, colour, weight) {
-      var w = weight || 4, runs = [], cur = null, last = 0;
+      var w = weight || 4, runs = [], dashes = [], solid = [[]], cur = null, last = 0;
       pts.forEach(function (p, i) {
         var b = band(p[3], steps);
         if (b === null) b = last;
         last = b;
+        if (i && p[2] - pts[i - 1][2] >= QUIET) { dashes.push([ll[i - 1], ll[i]]); solid.push([]); cur = null; }
+        solid[solid.length - 1].push(ll[i]);
         if (!cur || cur.b !== b) { cur = { b: b, ll: cur ? [cur.ll[cur.ll.length - 1]] : [] }; runs.push(cur); }
         cur.ll.push(ll[i]);
       });
-      var layers = [L.polyline(ll, { color: CCMap.dark() ? "#141319" : "#FFFFFF", weight: w + 3, opacity: 0.9, interactive: false })];
+      var layers = [L.polyline(solid, { color: CCMap.dark() ? "#141319" : "#FFFFFF", weight: w + 3, opacity: 0.9, interactive: false })];
       runs.forEach(function (r) { if (r.ll.length >= 2) layers.push(L.polyline(r.ll, { color: tone(r.b), weight: w, opacity: 1, interactive: false, lineCap: "round" })); });
+      dashes.forEach(function (d) { layers.push(L.polyline(d, { color: colour, weight: 3, dashArray: "6 8", interactive: false })); });
       return L.layerGroup(layers).addTo(map);
     };
   }
@@ -41,7 +45,7 @@
   // o: {el, pts, steps, colour, box (the chart box), legend, play, readings, toggle, from, to (place names)}
   function drive(o) {
     var pts = o.pts || [], box = o.box, ll = pts.map(function (p) { return [p[0], p[1]]; });
-    var maps = CCMap.trio(o.el, { route: ll, start: o.start, end: o.end, colour: o.colour, zoom: 16, line: pts.some(function (p) { return p[3] !== null; }) ? painter(pts, o.steps) : null });
+    var maps = CCMap.trio(o.el, { route: ll, start: o.start, end: o.end, lost: o.lost, colour: o.colour, zoom: 16, line: pts.some(function (p) { return p[3] !== null; }) ? painter(pts, o.steps) : null });
     // the two ends named on the route, as text (a place name is what someone typed, never markup)
     var a0 = o.start || ll[0], b0 = o.end || ll[ll.length - 1];
     [[a0, o.from, "left"], [b0, o.to, "right"]].forEach(function (e) {

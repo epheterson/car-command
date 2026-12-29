@@ -31,7 +31,8 @@ def stretch(car, monkeypatch):  # noqa: F811
     lake = {"id": 1, "name": "Alpha Lake", "latitude": 39.8, "longitude": -89.65, "radius_m": 150, "icon": None}
     monkeypatch.setattr(app, "places", lambda: app.PlaceIndex([lake]))
     monkeypatch.setattr(app, "places_detail", lambda: [dict(lake, auto=False)])
-    app.AUTH.update(enabled=False, secret="test", password=None)
+    for k, v in {"enabled": False, "secret": "test", "password": None}.items():
+        monkeypatch.setitem(app.AUTH, k, v)
     web = TestClient(app.app, follow_redirects=False)
     token = re.search(r'name="csrf_token" value="([^"]+)"', web.get(f"/drives/{tid}").text).group(1)
     return app, conn, tid, web, lambda path, **f: web.post(f"/drives/{path}", data={"csrf_token": token, **f})
@@ -66,6 +67,12 @@ def test_stops_are_added_shown_counted_as_visits_and_removed(stretch):
     for name in ("Alpha Lake", "Some shop", "Nowhere known"):
         post(f"{tid}/stops/remove", i="0", name=name)
     assert kept(conn, tid) is None
+
+
+def test_the_suggestion_picked_wins_over_a_saved_place_of_that_name(stretch):
+    _app, conn, tid, _web, post = stretch
+    assert post(f"{tid}/stops", place="Alpha Lake", at_lat="39.5", at_lon="-89.5").status_code == 303
+    assert (kept(conn, tid)[0]["lat"], kept(conn, tid)[0]["lon"]) == (39.5, -89.5)
 
 
 def test_a_drive_with_signal_takes_no_stops(stretch):

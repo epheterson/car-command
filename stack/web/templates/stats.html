@@ -122,7 +122,7 @@
     <tbody>{% for r in rows %}<tr{% if loop.index > 12 %} class="later"{% endif %}>
       <td>{{ r.period|dfmt('%b %-d, %Y') if by != 'month' else r.period|dfmt('%b %Y') }}</td>
       <td class="r">{{ r.drives }}</td><td class="r">{{ r.miles|dist(1) }}</td><td class="r">{{ r.drive_h|num(1) }} h</td><td class="r">{{ r.used_kwh|num(1) }}</td><td class="r">{{ r.wh_per_mi|econ }}</td><td class="r">{% if r.drive_cost %}{{ est(r.drive_cost_estimate, 'at a home rate partly priced at the regional average') }}{{ cur }}{{ r.drive_cost|num(2) }}{% endif %}</td>
-      <td class="r">{{ r.charges }}</td><td class="r">{{ r.added_kwh|num(1) }}</td><td class="r">{% if r.cost or r.priced %}{{ '≈' if r.avg_cost }}{{ cur }}{{ r.cost|num(2) }}{% endif %}</td><td class="r">{% if r.cost_per_mi %}{{ (r.cost_per_mi * 100)|perdist }}{% endif %}</td>
+      <td class="r">{{ r.charges }}</td><td class="r">{{ r.added_kwh|num(1) }}</td><td class="r">{% if r.cost or r.priced %}{{ '≈' if r.avg_cost }}{{ cur }}{{ r.cost|num(2) }}{% endif %}</td><td class="r">{% if r.cost_per_mi is not none %}{{ (r.cost_per_mi * 100)|perdist }}{% endif %}</td>
     </tr>{% endfor %}</tbody>
   </table></div>
   {% if many %}<label for="rows-all" class="btn sm rows-more"><span class="off">All {{ rows|length }}</span><span class="on">Latest 12</span></label>{% endif %}

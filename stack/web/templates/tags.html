@@ -30,7 +30,7 @@ document.addEventListener("DOMContentLoaded", function () {
   var routes = {{ routes|tojson }};
   var map = CCMap.base("map");
   var all = [];
-  routes.forEach(function (r) { CCMap.route(map, r.pts, CCMap.palette[r.c], 4); all = all.concat(r.pts); });
+  routes.forEach(function (r) { CCMap.route(map, r.pts, CCMap.palette[r.c], 4, r.off); all = all.concat(r.pts); });
   map.fitBounds(all, { padding: [24, 24] });
 });
 </script>{% endif %}

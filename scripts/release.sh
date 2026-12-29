@@ -7,7 +7,8 @@
 #                                     CI pins, every test suite, and the public snapshot (secrets,
 #                                     the maintainer's private words, no session links)
 #   scripts/release.sh stage          check, then put the snapshot on the public repo as one commit on
-#                                     top of its main, pushed to the branch rc/<version> (never main):
+#                                     top of its main, or of rc/<version> when that is already up, pushed
+#                                     to the branch rc/<version> (never main):
 #                                     tests and install path run there; this waits for both
 #   scripts/release.sh ship           opens a pull request from rc/<version>, its text the release notes,
 #                                     and squash-merges it once main's required checks pass (nobody
@@ -63,8 +64,18 @@ stage() {
     tree=$(git rev-parse 'FETCH_HEAD^{tree}')
     [ "$tree" != "$(git rev-parse 'origin/main^{tree}')" ] || die "the public main already has this tree"
     an=$(git log -1 --format=%an FETCH_HEAD) ae=$(git log -1 --format=%ae FETCH_HEAD)
-    sha=$(GIT_AUTHOR_NAME="$an" GIT_AUTHOR_EMAIL="$ae" GIT_COMMITTER_NAME="$an" GIT_COMMITTER_EMAIL="$ae" git commit-tree "$tree" -p origin/main -m "Car Command $VERSION")
-    git push -q origin --delete "rc/$VERSION" 2>/dev/null || true  # a candidate from an earlier stage
+    # A candidate already staged gets one more commit, so its pull request and the review on it stay open
+    # (deleting the branch closes them); one begun on an older main starts over.
+    parent=origin/main
+    if git rev-parse -q --verify "origin/rc/$VERSION" >/dev/null; then
+        if git merge-base --is-ancestor origin/main "origin/rc/$VERSION"; then
+            parent="origin/rc/$VERSION"
+            [ "$tree" != "$(git rev-parse "$parent^{tree}")" ] || die "rc/$VERSION already has this tree"
+        else
+            git push -q origin --delete "rc/$VERSION"
+        fi
+    fi
+    sha=$(GIT_AUTHOR_NAME="$an" GIT_AUTHOR_EMAIL="$ae" GIT_COMMITTER_NAME="$an" GIT_COMMITTER_EMAIL="$ae" git commit-tree "$tree" -p "$parent" -m "Car Command $VERSION")
     git push -q origin "$sha:refs/heads/rc/$VERSION"  # the candidate branch only, never main
     echo "$sha" > "$WORK/staged"
     wait_ci "$sha"
@@ -88,7 +99,7 @@ ship() {
     sha=$(cat "$WORK/staged")
     cd "$WORK/public"
     git fetch -q origin
-    [ "$(git rev-parse origin/main)" = "$(git rev-parse "$sha^")" ] || die "the public main moved since staging; stage again"
+    git merge-base --is-ancestor origin/main "$sha" || die "the public main moved since staging; stage again"
     pr=$(gh pr list -R "$REPO" --base main --head "rc/$VERSION" --state open --json number -q '.[0].number // empty')
     if [ -z "$pr" ]; then
         # the notes of what was staged, not of what this checkout holds by now
@@ -102,7 +113,7 @@ ship() {
     wait_mergeable "$pr"
     # the wait can take an hour, and a squash onto a newer main would carry changes nobody staged
     git fetch -q origin
-    [ "$(git rev-parse origin/main)" = "$(git rev-parse "$sha^")" ] || die "the public main moved while the checks ran; stage again"
+    git merge-base --is-ancestor origin/main "$sha" || die "the public main moved while the checks ran; stage again"
     gh pr merge "$pr" -R "$REPO" --squash --match-head-commit "$sha" --subject "Car Command $VERSION" --body ""
     git fetch -q origin
     [ "$(git rev-parse 'origin/main^{tree}')" = "$(git rev-parse "$sha^{tree}")" ] || die "main is not what was staged; look before publishing the draft"
@@ -121,9 +132,13 @@ wait_mergeable() {
     # CLEAN is GitHub's word for: every rule on main is met and no check is failing or still running.
     # A check run says how it ended in .conclusion, a commit status in .state. gh prints a hint on every
     # call, so its stderr is kept aside and shown only when a call fails.
-    local pr=$1 left=180 state open told=0
+    local pr=$1 left=180 state open told=0 unread=0
     while [ $left -gt 0 ]; do
-        state=$(gh pr view "$pr" -R "$REPO" --json mergeStateStatus,statusCheckRollup -q 'if any(.statusCheckRollup[]; .conclusion == "FAILURE" or .conclusion == "CANCELLED" or .conclusion == "TIMED_OUT" or .state == "FAILURE" or .state == "ERROR") then "FAILED" else .mergeStateStatus end' 2>"$WORK/gh.err") || { cat "$WORK/gh.err" >&2; state=UNREAD; }
+        state=$(gh pr view "$pr" -R "$REPO" --json mergeStateStatus,statusCheckRollup -q 'if any(.statusCheckRollup[]; .conclusion == "FAILURE" or .conclusion == "CANCELLED" or .conclusion == "TIMED_OUT" or .state == "FAILURE" or .state == "ERROR") then "FAILED" else .mergeStateStatus end' 2>"$WORK/gh.err") || {
+            cat "$WORK/gh.err" >&2; state=UNREAD; unread=$((unread + 1))
+            [ $unread -lt 5 ] || die "GitHub could not be read five times in a row: https://github.com/$REPO/pull/$pr"
+        }
+        [ "$state" = UNREAD ] || unread=0
         case "$state" in
             CLEAN) return 0 ;;
             BLOCKED)
@@ -142,5 +157,5 @@ case "${1:-}" in
     check) check ;;
     stage) stage ;;
     ship) ship ;;
-    *) sed -n '2,21p' "$0"; exit 2 ;;
+    *) sed -n '2,18p' "$0"; exit 2 ;;
 esac

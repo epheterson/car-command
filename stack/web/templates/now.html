@@ -29,11 +29,11 @@
 <section class="two">
   <div>
     <h2>Recent drives <a class="more" href="{{ root }}/drives{{ q }}">all</a></h2>
-    {% if drives %}<div class="rows">{% for d in drives %}{{ parts.row(root ~ '/drives/' ~ d.id ~ q, d.start_date|when, (d.from|short_place) ~ ' → ' ~ (d.to|short_place), [d.duration|duration, ((d.wh_per_mi|econ) ~ ' ' ~ u.econ) if d.wh_per_mi else '', (('≈' if d.cost_estimate else '') ~ cur ~ '%.2f'|format(d.cost)) if d.cost else ''], ((d.miles|dist(1)) ~ ' ' ~ u.dist) if d.miles is not none else '—', ((d.level_start|num) ~ '→' ~ (d.level_end|num) ~ '%') if d.level_start is not none and d.level_end is not none else '', (thumbs or {}).get(d.id, ''), kind='drive') }}{% endfor %}</div>{% else %}<p class="muted">No drives yet.</p>{% endif %}
+    {% if drives %}<div class="rows">{% for d in drives %}{{ parts.row(root ~ '/drives/' ~ d.id ~ q, d.start_date|when, 'Offline' if d.get('no_signal') else (d.from|short_place) ~ ' → ' ~ (d.to|short_place), [d.duration|duration, ((d.wh_per_mi|econ) ~ ' ' ~ u.econ) if d.wh_per_mi else '', (('≈' if d.cost_estimate else '') ~ cur ~ '%.2f'|format(d.cost)) if d.cost else ''], ((d.miles|dist(1)) ~ ' ' ~ u.dist) if d.miles is not none else '—', ((d.level_start|num) ~ '→' ~ (d.level_end|num) ~ '%') if d.level_start is not none and d.level_end is not none else '', (thumbs or {}).get(d.id, ''), kind='drive', offline=d.get('no_signal')) }}{% endfor %}</div>{% else %}<p class="muted">No drives yet.</p>{% endif %}
   </div>
   <div>
     <h2>Recent charges <a class="more" href="{{ root }}/charges{{ q }}">all</a></h2>
-    {% if charges %}<div class="rows">{% for c in charges %}{{ parts.row(root ~ '/charges/' ~ c.id ~ q, c.session_start_date|when, c.where, [c.duration|duration, 'fast' if c.charging_type == 'DC' else '', (('≈' if c.cost_source == 'average' else '') ~ cur ~ '%.2f'|format(c.cost)) if c.cost else ''], ((c.kwh|num(1)) ~ ' kWh') if c.kwh is not none else '—', ((c.start_level|num) ~ '→' ~ (c.end_level|num) ~ '%') if c.start_level is not none and c.end_level is not none else '', kind='charge', mix=c.get('rate')) }}{% endfor %}</div>{% else %}<p class="muted">No charges yet.</p>{% endif %}
+    {% if charges %}<div class="rows">{% for c in charges %}{{ parts.row(root ~ '/charges/' ~ c.id ~ q, c.session_start_date|when, c.where, [c.duration|duration, 'fast' if c.charging_type == 'DC' else '', (('≈' if c.cost_source in ('average', 'charger') else '') ~ cur ~ '%.2f'|format(c.cost)) if c.cost else ''], ((c.kwh|num(1)) ~ ' kWh') if c.kwh is not none else '—', ((c.start_level|num) ~ '→' ~ (c.end_level|num) ~ '%') if c.start_level is not none and c.end_level is not none else '', kind='charge', mix=c.get('rate')) }}{% endfor %}</div>{% else %}<p class="muted">No charges yet.</p>{% endif %}
   </div>
 </section>
 {% if car.lat and car.lon %}
@@ -48,7 +48,7 @@
     var path = {{ (day_path or [])|tojson }}, dayPin = null;
     if (path.length && document.getElementById("map-day")) {
       var dm = CCMap.base("map-day", { zoomControl: false, hint: true }), reach = L.latLngBounds([here, here]);
-      path.forEach(function (pts) { CCMap.route(dm, pts, colour, 3); reach.extend(L.latLngBounds(pts)); });
+      path.forEach(function (r) { CCMap.route(dm, r.pts, colour, 3, r.off); reach.extend(L.latLngBounds(r.pts)); });
       dayPin = L.circleMarker(here, { radius: 6, color: "#fff", weight: 2, fillColor: colour, fillOpacity: 1 }).addTo(dm);
       dm.fitBounds(reach, { padding: [18, 18], maxZoom: 15 });
     }

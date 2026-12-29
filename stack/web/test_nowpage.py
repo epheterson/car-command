@@ -103,13 +103,13 @@ def test_a_car_out_now_is_part_of_today():
 def test_the_day_path_is_todays_drives_in_order():
     t0 = datetime(2026, 10, 12, 7, tzinfo=PT)
     drives = [
-        {"id": 3, "start_date": t0 + timedelta(hours=9)},
+        {"id": 3, "start_date": t0 + timedelta(hours=9), "no_signal": True},
         {"id": 1, "start_date": t0 - timedelta(hours=10)},  # yesterday's: not today's path
         {"id": 2, "start_date": t0 + timedelta(hours=1)},
         {"id": 4, "start_date": t0 + timedelta(hours=2)},  # no route drawn: left out
     ]
     points = {1: [[1, 1], [1, 2]], 2: [[2, 1], [2, 2]], 3: [[3, 1], [3, 2]]}
-    assert day_path(drives, points, t0 - timedelta(hours=7)) == [[[2, 1], [2, 2]], [[3, 1], [3, 2]]]
+    assert day_path(drives, points, t0 - timedelta(hours=7)) == [{"pts": [[2, 1], [2, 2]], "off": False}, {"pts": [[3, 1], [3, 2]], "off": True}]
 
 
 def test_no_drives_today_is_no_path():

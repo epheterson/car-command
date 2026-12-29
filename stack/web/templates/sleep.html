@@ -76,7 +76,7 @@
   {% endif %}{% endfor %}
   {% if searching and not b.idles %}<div class="empty">No stop matches</div>{% endif %}
 </div>
-{% if loop.last %}<p class="legend muted"><span class="key sleeping"></span>Asleep <span class="key idle"></span>Parked, awake <span class="key caron"></span>Car on, parked <span class="key driving"></span>Driving <span class="key charging"></span>Charging <span class="key unknown"></span>Not logged</p>{% endif %}
+{% if loop.last %}<p class="legend muted"><span class="key sleeping"></span>Asleep <span class="key idle"></span>Parked, awake <span class="key caron"></span>Car on, parked <span class="key driving"></span>Driving <span class="key charging"></span>Charging <span class="key offline"></span>Offline <span class="key unknown"></span>Not logged</p>{% endif %}
 </section>
 {% endfor %}
 {% if not blocks %}<div class="empty">Nothing logged in this window</div>{% endif %}

@@ -128,7 +128,7 @@ document.addEventListener("DOMContentLoaded", function () {
   fetch("{{ root }}/api/month-routes?month={{ window.ym }}&vin={{ car.vin }}").then(function (r) { return r.json(); }).then(function (list) {
     list.forEach(function (s) {
       routes[s.v] = routes[s.v] || L.layerGroup();
-      CCMap.route(map, s.pts, CCMap.palette[s.c]).removeFrom(map).addTo(routes[s.v]);
+      CCMap.route(map, s.pts, CCMap.palette[s.c], null, s.off).removeFrom(map).addTo(routes[s.v]);
       all = all.concat(s.pts);
     });
     monthIn = true;

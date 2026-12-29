@@ -228,12 +228,93 @@ def test_a_drive_whose_first_reading_is_stopped_or_too_far_is_still_a_window(con
     assert g.get("late_start") is None, "9.4 mi at 20 mph is not a missed minute"
 
 
-def reimport(conn, *trips, rolling=False):
+def fix(conn, at, odo, speed, state, lat=39.1):
+    conn.execute("INSERT INTO cc_positions (vin, at, latitude, longitude, odometer, speed, state) VALUES (%s, %s, %s, -89.1, %s, %s, %s)", (VIN, T0 + at * M, lat, odo, speed, state))
+
+
+def test_a_drive_whose_signal_went_ends_where_the_car_was_next_heard_parked(conn):
+    """2026-12-27: silent at 60 mph, next heard the morning after, asleep and 3 miles on. The drive ends there three
+    minutes later, on the parked reading alone: no drive has followed it yet."""
+    evening = drive(conn, 0, 10, 2380.0, 2385.0)
+    fix(conn, 10, 2385.0, 60, "Driving")
+    assert history.fill_gaps(conn, VIN, T0 - DAY) == [], "nothing heard since"
+    fix(conn, 850, 2388.0, 0, "Sleeping", lat=39.14)
+    conn.execute("INSERT INTO cc_trip_extras (vin, start_date, kwh) VALUES (%s, %s, 2.0)", (VIN, T0))
+    (g,) = history.fill_gaps(conn, VIN, T0 - DAY)
+    assert g["early_end"] == evening and "3.0 mi joins the drive before it" in nosignal.line(g, timezone.utc)
+    (row,) = trips(conn)
+    assert (row["id"], row["start_date"], row["destination_date"], row["destination_odometer"], row["gap"]) == (evening, T0, T0 + 13 * M, 2388.0, False)
+    assert conn.execute("SELECT destination_position_latitude AS la FROM trips").fetchone()["la"] == 39.14
+    assert conn.execute("SELECT kwh FROM cc_trip_extras").fetchone()["kwh"] == pytest.approx(3.2), "8 miles at what 5 took"
+    assert conn.execute("SELECT old_end, old_odometer, new_end FROM cc_early_ends").fetchone() == {"old_end": T0 + 10 * M, "old_odometer": 2385.0, "new_end": T0 + 13 * M}
+    drive(conn, 900, 920, 2388.0, 2396.0)
+    assert history.fill_gaps(conn, VIN, T0 - DAY) == [], "and the drive that follows finds nothing left over"
+    # the plugin closing its own trip late, put back by the rebuild: pushed on again, its energy not twice
+    conn.execute("UPDATE trips SET destination_date = %s, destination_odometer = 2385.0 WHERE id = %s", (T0 + 10 * M, evening))
+    assert len(history.fill_gaps(conn, VIN, T0 - DAY)) == 1
+    assert trips(conn)[0]["destination_date"] == T0 + 13 * M
+    assert conn.execute("SELECT kwh FROM cc_trip_extras").fetchone()["kwh"] == pytest.approx(3.2)
+
+
+@pytest.mark.parametrize(
+    "last, heard",
+    [
+        ((60, "Driving"), (2388.0, 0, "Driving")),  # stopped with the car on: a light, on the way out of the dead zone
+        ((60, "Driving"), (2388.0, 30, None)),
+        ((60, "Driving"), (2404.0, 0, "Sleeping")),  # 19 miles is not the last few minutes
+        ((0, "Driving"), (2388.0, 0, "Sleeping")),  # it had stopped when last heard: a drive nobody saw
+    ],
+)
+def test_a_silence_that_does_not_say_the_drive_went_on_there_leaves_it(conn, last, heard):
+    drive(conn, 0, 10, 2380.0, 2385.0)
+    fix(conn, 10, 2385.0, *last)
+    fix(conn, 850, *heard)
+    assert history.fill_gaps(conn, VIN, T0 - DAY) == [] and trips(conn)[0]["destination_date"] == T0 + 10 * M
+    drive(conn, 900, 920, heard[0], heard[0] + 8)
+    assert [g.get("window") for g in history.fill_gaps(conn, VIN, T0 - DAY)] == [True], "an Offline stretch, once a drive follows, as before"
+
+
+def test_the_next_drive_starting_parked_says_where_the_last_one_ended(conn):
+    """A Tesla's feed sends no parked reading: the next drive's first ones stand still where the car had been left."""
+    drive(conn, 0, 10, 2380.0, 2385.0)
+    drive(conn, 900, 920, 2388.0, 2396.0)
+    fix(conn, 10, 2385.0, 60, None)
+    fix(conn, 900, 2388.0, 0, None)
+    (g,) = history.fill_gaps(conn, VIN, T0 - DAY)
+    assert g["end"] == T0 + 13 * M and [r["gap"] for r in trips(conn)] == [False, False]
+
+
+def test_a_charge_right_where_the_signal_went_is_not_driven_over(conn):
+    drive(conn, 0, 10, 2380.0, 2385.0)
+    fix(conn, 10, 2385.0, 60, "Driving")
+    fix(conn, 850, 2388.0, 0, "Sleeping")
+    conn.execute("INSERT INTO charging_sessions (vin, session_start_date, session_end_date) VALUES (%s, %s, %s)", (VIN, T0 + 11 * M, T0 + 60 * M))
+    assert history.fill_gaps(conn, VIN, T0 - DAY) == []
+
+
+def test_the_rebuild_leaves_a_pushed_on_end_alone(conn):
+    """The rebuild works drives out from the readings, which stop where the signal did: run again and again, it keeps
+    the end it was given, and the last thing heard was enough to give it."""
+    conn.execute("CREATE TABLE states (id SERIAL PRIMARY KEY, vin VARCHAR, first_date TIMESTAMPTZ, last_date TIMESTAMPTZ, state VARCHAR)")
+    conn.execute("INSERT INTO cc_state (key, value) VALUES (%s, %s)", (nosignal.LIVE_KEY, (T0 - DAY).isoformat()))
+    conn.execute("INSERT INTO states (vin, first_date, last_date, state) VALUES (%s, %s, %s, 'DRIVING'), (%s, %s, %s, 'OFFLINE')", (VIN, T0, T0 + 850 * M, VIN, T0 + 850 * M, T0 + 870 * M))
+    for i in range(11):
+        fix(conn, i, 2380 + i * 0.5, 60, "Driving", lat=39.0 + i * 0.007)
+    fix(conn, 850, 2388.0, 0, "Sleeping", lat=39.14)
+    for later in (870, 875, 880):
+        driverebuild.run(conn, VIN, T0 - DAY, now=T0 + later * M)
+        (row,) = trips(conn)
+        assert (row["destination_date"], row["destination_odometer"]) == (T0 + 13 * M, 2388.0)
+
+
+def reimport(conn, *trips, rolling=False, readings=None):
     """The same file again: its drives as the source has them, over the whole span."""
     from test_driveedits_import import replay, trip
 
     rows = [trip(T0 + a * M, b - a, odo) for a, b, odo in trips]
     out = replay(T0 - DAY, T0 + 30 * DAY, rows)
+    if readings:
+        out["positions"] = readings
     history.write_history(conn, VIN, "Alpha", "Tesla", "model3", 100.0, out, "imp", "test", timezone.utc, rolling=rolling)
 
 
@@ -249,6 +330,19 @@ def test_a_late_started_drive_keeps_its_id_through_a_reimport_and_is_moved_again
         assert len(ids) == 2 and ids[1] == morning, "its tag and its page are kept under the id"
         assert conn.execute("SELECT start_date FROM trips WHERE id = %s", (morning,)).fetchone()[0] == start, "moved again"
         assert conn.execute("SELECT trip_id, old_start FROM cc_late_starts").fetchall() == [(morning, T0 + 900 * M)]
+
+
+def test_a_pushed_on_end_keeps_its_drive_through_a_reimport_and_is_pushed_on_again(importing):
+    """The source's own readings: moving at the last one, 3 miles on and still the next time it was heard."""
+    conn = importing
+    heard = [(T0 + 60 * M, 39.1, -89.1, 0.0, 70.0, 130.0, 60.0, "Driving"), (T0 + 850 * M, 39.14, -89.1, 0.0, 68.0, 133.0, 0.0, "Sleeping")]
+    reimport(conn, (0, 60, 100.0), (900, 920, 133.0), readings=heard)
+    (g,) = history.fill_gaps(conn, VIN, T0 - DAY)
+    ends = [(g["early_end"], T0 + 63 * M, 133.0)]
+    for _ in range(3):
+        assert conn.execute("SELECT id, destination_date, destination_odometer FROM trips ORDER BY start_date LIMIT 1").fetchall() == ends
+        assert conn.execute("SELECT trip_id, old_end FROM cc_early_ends").fetchall() == [(g["early_end"], T0 + 60 * M)]
+        reimport(conn, (0, 60, 100.0), (900, 920, 133.0), readings=heard)
 
 
 def test_a_reimport_makes_its_old_no_signal_drives_again(importing):
@@ -288,3 +382,22 @@ def test_a_drive_that_comes_out_of_the_dead_zone_moving_is_kept_whole(conn):
     got = [(round((r["start_date"] - T0) / M), round((r["destination_date"] - T0) / M), r["gap"]) for r in trips(conn) if r["destination_odometer"] > r["start_odometer"]]
     assert got == [(0, 7, False), (7, 128, True), (128, 133, False)], "and no start is made up: the car was moving when it was last seen"
     assert sum(r["destination_odometer"] - r["start_odometer"] for r in trips(conn)) == pytest.approx(16.7), "every mile once"
+
+
+def test_a_drive_that_went_on_through_the_dead_zone_is_one_drive_with_no_offline_stretch(conn):
+    conn.execute("CREATE TABLE states (id SERIAL PRIMARY KEY, vin VARCHAR, first_date TIMESTAMPTZ, last_date TIMESTAMPTZ, state VARCHAR)")
+    conn.execute("INSERT INTO cc_state (key, value) VALUES (%s, %s)", (nosignal.LIVE_KEY, (T0 - DAY).isoformat()))
+    for a, b, state in ((0, 74, "DRIVING"), (74, 100, "PARKED")):
+        conn.execute("INSERT INTO states (vin, first_date, last_date, state) VALUES (%s, %s, %s, %s)", (VIN, T0 + a * M, T0 + b * M, state))
+    for m in [*range(21), *range(54, 75)]:  # 45 mph all the way, silent from +20 to +54
+        conn.execute(
+            "INSERT INTO cc_positions (vin, at, latitude, longitude, odometer, level, speed, state) VALUES (%s, %s, %s, -89.0, %s, 80, %s, 'Driving')",
+            (VIN, T0 + m * M, 39.0 + m * 0.01, 1000 + m * 0.75, 45 if m < 74 else 0),
+        )
+    drive(conn, 0, 20, 1000.0, 1015.0)
+    drive(conn, 54, 74, 1040.5, 1055.5)
+    for _ in range(2):
+        driverebuild.run(conn, VIN, T0 - M, now=T0 + 100 * M)
+        got = trips(conn)
+        assert [(round((r["start_date"] - T0) / M), round((r["destination_date"] - T0) / M), r["gap"]) for r in got] == [(0, 74, False)]
+        assert got[0]["destination_odometer"] - got[0]["start_odometer"] == pytest.approx(55.5)

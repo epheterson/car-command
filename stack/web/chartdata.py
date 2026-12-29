@@ -15,7 +15,7 @@ import math
 import clockfmt
 from datetime import datetime, timedelta, timezone
 
-_LANE = {"sleeping": "asleep", "idle": "parked", "caron": "caron", "driving": "driving", "charging": "charging"}
+_LANE = {"sleeping": "asleep", "idle": "parked", "caron": "caron", "driving": "driving", "charging": "charging", "offline": "offline"}
 
 
 def thin(series, t0: datetime, t1: datetime, n: int = 400) -> list[list[float]]:
@@ -56,7 +56,7 @@ def lane(segments: list[dict]) -> list[list]:
 # Each extra line has its own colour, named by what it is so Range is the same teal on every
 # page (style.css, --ov-*); anything else takes one of four spare tones in turn.
 TONES = ("level", "range", "temp", "speed", "elevation", "power", "volts", "amps")
-BAND_KINDS = ("driving", "charging", "asleep", "parked", "sentry", "climate", "note")
+BAND_KINDS = ("driving", "charging", "offline", "asleep", "parked", "sentry", "climate", "note")
 
 
 def _x(v) -> float | None:
@@ -323,7 +323,7 @@ def readings(runs, t0: datetime, t1: datetime) -> tuple[list[tuple[datetime, flo
     this charge's values usually do (a pause, an hour at one power) is held until the next, not sloped across."""
     got = [(max(a, t0), a, float(v)) for a, b, v in runs if v is not None and b >= t0 and a <= t1]
     gaps = sorted((q[0] - p[0]).total_seconds() for p, q in zip(got, got[1:]))
-    long = max(600.0, 3 * gaps[len(gaps) // 2]) if gaps else 0.0
+    long = max(600.0, 3 * gaps[len(gaps) // 2] if len(gaps) > 2 else 0.0)  # one or two say nothing of what is usual
     pts = []
     for i, (at, _said, v) in enumerate(got):
         pts.append((at, v))
@@ -372,11 +372,14 @@ def steady(vals: list[float], share: float = 0.05) -> tuple[float, float]:
     return nice([mid - half, mid + half], zero=False)
 
 
-def series_chart(t0, t1, primary: dict, extras: list[dict], tz) -> dict:
+def series_chart(t0, t1, primary: dict, extras: list[dict], tz, dots=()) -> dict:
     """A chart of readings over days or months with no lane of states and no events:
     each line given as {key, label, unit, series, scale}, scale "pct" (0–100), "zero",
-    "tight" or "steady" (at least ±5% of its middle)."""
+    "tight" or "steady" (at least ±5% of its middle). `dots`: single readings on the first line's scale."""
     scales = {"pct": lambda v: (0, 100), "zero": nice, "tight": lambda v: nice(v, zero=False), "steady": steady}
     make = lambda x: _line(x["key"], x["label"], x["unit"], x["series"], t0, t1, scales[x["scale"]])
     lead = make(primary) or {"key": primary["key"], "label": primary["label"], "unit": primary["unit"], "lo": 0, "hi": 100, "points": []}
-    return payload(t0, t1, lead, [x for x in (make(e) for e in extras) if x], [], [], ticks(t0, t1, tz), tz=tz)
+    if dots:
+        lead["lo"], lead["hi"] = scales[primary["scale"]]([p[1] for p in lead["points"]] + [d[1] for d in dots])
+    out = payload(t0, t1, lead, [x for x in (make(e) for e in extras) if x], [], [], ticks(t0, t1, tz), tz=tz)
+    return dict(out, dots=list(dots)) if dots else out

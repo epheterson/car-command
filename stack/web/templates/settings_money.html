@@ -158,7 +158,10 @@ document.addEventListener("DOMContentLoaded", function () {
   Array.prototype.forEach.call(form.elements, function (e) {
     if (!e.name || e.type === "hidden") return;
     if (e.type === "checkbox" || e.type === "radio") e.checked = e.name in typed && typed[e.name] === e.value;
-    else if (e.name in typed && e.value !== typed[e.name]) { e.value = typed[e.name]; if (e.closest("details")) e.closest("details").open = true; }
+    else if (e.name in typed && e.value !== typed[e.name]) {
+      e.value = typed[e.name];
+      for (var d = e.closest("details"); d; d = d.parentElement.closest("details")) d.open = true;
+    }
   });
   form.dispatchEvent(new Event("change"));
 });

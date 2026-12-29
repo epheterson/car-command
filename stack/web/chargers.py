@@ -5,13 +5,15 @@ station to where the car stood, so no position leaves the house. No free source 
 charger's price, so the price is what the owner paid: typed on the charge once, it prices the next
 charge at the same charger as an estimate, until that one's own total is typed too.
 
-Each charge is looked up once, when it is priced. Keyed by (vin, start_date) like
+Each charge is looked up once, when it is priced, and one the map had no charger for again at each start. Keyed by (vin, start_date) like
 cc_charge_extras, so a re-import that renumbers the sessions keeps both the name and what was typed."""
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime, timezone
 
+AWAY = 10  # lookups in a row with no answer: the map is not there
 NEAR_M = 100.0  # the car's own position against the station's point on the map
 # The map files some stations under the shop beside them, so a network's own name counts too
 NETWORKS = ("tesla supercharger", "rivian", "electrify america", "evgo", "ionna", "chargepoint", "electrify canada", "ionity", "fastned", "mercedes-benz charging")
@@ -72,14 +74,14 @@ def learn(conn, vin: str, sessions: list[dict], find=None) -> int:
         if (s.get("charging_type") or "").upper() != "DC":
             continue
         name, paid = _one(conn, "SELECT name, paid FROM cc_chargers WHERE vin = %s AND start_date = %s", (vin, start)) or (None, None)
-        if name is None and find and lat is not None and lon is not None:
+        if not name and find and lat is not None and lon is not None:
             found = find(lat, lon)
             if found is None:
                 find = None
             else:
                 name = nearest(found, s.get("network") == "supercharger")
                 conn.execute("INSERT INTO cc_chargers (vin, start_date, name) VALUES (%s, %s, %s) ON CONFLICT (vin, start_date) DO UPDATE SET name = EXCLUDED.name", (vin, start, name))
-                named += 1
+                named += bool(name)
         if paid is not None:
             s["real_cost"] = paid
         elif name and lat is not None and lon is not None:
@@ -90,25 +92,34 @@ def learn(conn, vin: str, sessions: list[dict], find=None) -> int:
 
 
 def catch_up(conn, find) -> int:
-    """The fast charges priced before chargers were named, or while the map was away: once, at start.
-    Kept one by one, so no transaction stays open across the lookups. The map's first answer after a
-    start can be too slow to arrive, so one that did not is asked for again at the end."""
+    """The fast charges priced before chargers were named, while the map was away or before it had the charger: at start.
+    Kept one by one, and no transaction is open while the map is asked. Its first answer after a start
+    can be too slow to arrive, so one that did not is asked for again at the end; after AWAY in a row the
+    map is away, and the rest wait for the next start."""
     rows = conn.execute("""SELECT c.vin, c.session_start_date, c.session_position_latitude, c.session_position_longitude, c.charging_type::text AS charging_type,
-                  CASE WHEN x.network = 'supercharger' OR f.cost_source = 'billed' THEN 'supercharger' END AS network
+                  c.id, CASE WHEN x.network = 'supercharger' OR f.cost_source = 'billed' THEN 'supercharger' END AS network
            FROM charging_sessions c JOIN cc_charge_facts f ON f.session_id = c.id
            LEFT JOIN cc_charge_extras x ON x.vin = c.vin AND x.start_date = c.session_start_date
            LEFT JOIN cc_chargers p ON p.vin = c.vin AND p.start_date = c.session_start_date
-           WHERE c.charging_type::text = 'DC' AND NOT f.at_home AND c.session_position_latitude IS NOT NULL AND p.name IS NULL
+           WHERE c.charging_type::text = 'DC' AND NOT f.at_home AND c.session_position_latitude IS NOT NULL AND COALESCE(p.name, '') = ''
            ORDER BY c.session_start_date DESC""").fetchall()
-    done, left = 0, []
-    for s in [*rows, None]:
-        for one in [s] if s else left:
-            n = learn(conn, one["vin"], [one], find)
-            conn.commit()
-            done += n
-            if s and not n:
-                left.append(s)
-    return done
+    conn.commit()
+    named, missed, left = [], 0, deque(rows)
+    while left and missed < AWAY:
+        s = left.popleft()
+        found = find(s["session_position_latitude"], s["session_position_longitude"])
+        if found is None:
+            missed += 1
+            left.append(s)
+            continue
+        missed = 0
+        if learn(conn, s["vin"], [s], lambda _lat, _lon, found=found: found):
+            named.append(s["id"])
+        conn.commit()
+    # priced before their chargers were known: worked out again, now the earlier ones have theirs too
+    conn.execute("UPDATE cc_charge_facts SET cost = NULL, plan = NULL, cost_source = NULL WHERE session_id = ANY(%s) AND cost_source IN ('dc', 'none')", (named,))
+    conn.commit()
+    return len(named)
 
 
 def amount(text, top: float) -> float | None:
@@ -116,6 +127,8 @@ def amount(text, top: float) -> float | None:
     text = str(text or "").strip().lstrip("$€£").replace(" ", "")
     if not text:
         return None
+    if "," in text[text.find(".") :] and "." in text:
+        raise ValueError(text)  # 1.234,56: which of the two is the decimal is a guess
     v = float(text.replace(",", "." if "." not in text and len(text.rpartition(",")[2]) <= 2 else ""))
     if not 0 <= v <= top:
         raise ValueError(text)
@@ -158,7 +171,7 @@ def shown(conn, session: dict) -> dict:
         paid, paid_kwh = session.get("cost"), metered
     kwh, cost = paid_kwh or metered or session.get("kwh"), session.get("cost")
     fee = sum(session.get(k) or 0 for k in ("session_fee", "idle_fee", "congestion_fee"))
-    return {"name": name or None, "paid": paid, "paid_kwh": paid_kwh, "rate": (cost - fee) / kwh if cost and kwh and cost > fee else None}
+    return {"name": name or None, "paid": paid, "paid_kwh": paid_kwh, "rate": (cost - fee) / kwh if cost is not None and kwh and (cost > fee or cost == 0) else None}
 
 
 def label(rate: float, at: datetime, name: str, tz=timezone.utc) -> str:

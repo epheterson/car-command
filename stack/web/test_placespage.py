@@ -1,6 +1,6 @@
 """A place's stays, from the drives that arrived there."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from placespage import stays
@@ -58,3 +58,12 @@ def test_a_car_still_there_has_no_leave_and_cannot_swallow_later_visits():
     arr = [("V2", 40.0, -74.0, at(1, 8), None), ("V1", 40.0, -74.0, at(5, 8), at(5, 9)), ("V1", 40.0, -74.0, at(6, 8), None)]
     v = visit_list(arr, P[0], P, TZ)
     assert len(v) == 3 and v[0]["leave"] is None and v[1]["leave"] is not None and v[2]["leave"] is None
+
+
+def test_a_stop_said_and_an_arrival_at_one_moment_are_one_visit():
+    from placespage import visit_list
+
+    at = datetime(2026, 3, 2, 18, 0, tzinfo=timezone.utc)
+    p = {"id": 1, "name": "Alpha Lake", "latitude": 39.8, "longitude": -89.65, "radius_m": 150}
+    v = visit_list([("V1", 39.8, -89.65, at, None), ("V1", 39.8, -89.65, at, at)], p, [p], timezone.utc)
+    assert len(v) == 1 and v[0]["leave"] is None

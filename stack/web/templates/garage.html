@@ -11,5 +11,5 @@
 </section>
 {{ parts.home_row(pw, gar) }}
 {% if gar and gar.raises and step and step.passkey %}<script src="{{ root }}/static/passkeys.js?v={{ js_v }}" defer></script>{% endif %}
-<p class="legend muted small"><span class="kw"><span class="key sleeping"></span>Asleep</span> <span class="kw"><span class="key idle"></span>Parked, awake</span> <span class="kw"><span class="key caron"></span>Car on, parked</span> <span class="kw"><span class="key driving"></span>Driving</span> <span class="kw"><span class="key charging"></span>Charging</span></p>
+<p class="legend muted small"><span class="kw"><span class="key sleeping"></span>Asleep</span> <span class="kw"><span class="key idle"></span>Parked, awake</span> <span class="kw"><span class="key caron"></span>Car on, parked</span> <span class="kw"><span class="key driving"></span>Driving</span> <span class="kw"><span class="key offline"></span>Offline</span> <span class="kw"><span class="key charging"></span>Charging</span></p>
 {% endblock %}

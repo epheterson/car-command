@@ -352,6 +352,8 @@ def test_a_saved_price_edited_with_blanks_is_saved_not_dropped():
         ({"off0": "0.3", "sp0": "peak", "ss0": "16", "se0": "21"}, "Add the peak price"),
         ({"off0": "0.3", "peak0": "0.5", "sp0": "peak", "ss0": "16", "se0": ""}, "both its hours"),
         ({"off0": "0.3", "peak0": "0.5", "sp0": "peak", "ss0": "16", "se0": "16"}, "same hour"),
+        ({"off0": "0.3", "peak0": "0.5", "sp0": "bogus", "ss0": "16", "se0": "21"}, "could not be read"),
+        ({"off0": "0.3", "peak0": "0.5", "sp0": "peak", "ss0": "25", "se0": "21"}, "could not be read"),
     ],
 )
 def test_prices_that_make_no_plan_say_what_is_missing(typed, said):

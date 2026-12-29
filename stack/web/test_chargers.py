@@ -28,7 +28,7 @@ def test_the_nearest_charger_is_the_one_and_a_supercharger_when_tesla_billed_it(
 
 def test_an_amount_reads_as_typed():
     assert [chargers.amount(x, 1000) for x in ("26.98", "$26.98", " 26,98 ", "", None, "0")] == [26.98, 26.98, 26.98, None, None, 0.0]
-    for bad in ("free", "-3", "5000", "nan"):
+    for bad in ("free", "-3", "5000", "nan", "1.234,56", "1.2.3"):
         with pytest.raises(ValueError):
             chargers.amount(bad, 1000)
 
@@ -125,3 +125,35 @@ def test_a_total_that_came_with_the_charge_counts_too(conn):
     fill(conn)
     assert cost(conn, 2)[0] == pytest.approx(6.0)
     assert chargers.shown(conn, session(conn, 1))["rate"] == pytest.approx(0.6)
+
+
+def test_a_map_that_is_away_is_not_asked_about_every_charge(conn):
+    for i in range(chargers.AWAY + 5):
+        add(conn, i + 1, i)
+    fill(conn, find=None)
+    asked = []
+
+    def away(lat, lon):
+        assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE, "nothing is held open while the map is asked"
+        asked.append(lat)
+
+    assert chargers.catch_up(conn, away) == 0 and len(asked) == chargers.AWAY
+
+
+def test_a_free_charge_has_a_rate(conn):
+    add(conn, 1, 0, paid=0)
+    s = {"id": 1, "charging_type": "DC", "session_start_date": T0, "kwh": 40.0, "cost": 0.0}
+    assert chargers.shown(conn, s)["rate"] == 0
+    assert chargers.shown(conn, dict(s, cost=None))["rate"] is None and chargers.shown(conn, dict(s, cost=5.0, session_fee=5.0))["rate"] is None
+
+
+def test_a_charger_the_map_learns_of_later_prices_the_charge(conn):
+    add(conn, 1, 0, kwh=40.0)
+    add(conn, 2, 3, kwh=20.0)
+    fill(conn, find=lambda lat, lon: [])
+    chargers.pay(conn, session(conn, 1), 20.0, None)
+    fill(conn)
+    assert cost(conn, 2)[1] == "none", "no charger there, so nothing to go by"
+    assert chargers.catch_up(conn, lambda lat, lon: [STATION]) == 2
+    fill(conn)
+    assert cost(conn, 2)[:2] == (pytest.approx(10.0), "charger") and cost(conn, 1)[1] == "hand"

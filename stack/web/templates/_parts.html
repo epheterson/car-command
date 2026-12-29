@@ -11,10 +11,10 @@
 {# The 24-hour strip. Given `marks` (nowpage.strip_marks), each stretch says what it was on hover
    or focus and opens the drive, the charge or the day. #}
 {% macro strip(segments, ticks, marks=none, root="", vin=none, u=none, win="24h") -%}
-{% set WORD = {'sleeping': 'Asleep', 'idle': 'Parked', 'caron': 'Car on, parked', 'driving': 'Driving', 'charging': 'Charging', 'unknown': 'No data'} %}
+{% set WORD = {'sleeping': 'Asleep', 'idle': 'Parked', 'caron': 'Car on, parked', 'driving': 'Driving', 'charging': 'Charging', 'offline': 'Offline', 'unknown': 'No data'} %}
 <div class="strip"><div class="strip-wrap">{% for t in ticks if t.kind in ('day', 'hour') %}<i class="strip-{{ 'mid' if t.kind == 'day' else 'hr' }}" style="left:{{ t.left }}%" aria-hidden="true"></i>{% endfor %}<div class="strip-bar"{% if not marks %} role="img"{% endif %} aria-label="What the car did over the last {{ '24 hours' if win == '24h' else '7 days' }}">{% for s in segments %}{% set w = 'width:%.3f%%'|format(s.width * 100) %}{% set when = s.start|local('%-I:%M') ~ '–' ~ s.end|local('%-I:%M %p') %}
 {%- if marks -%}{% set m = marks[loop.index0] %}{% set tip = WORD.get(s.label, s.label) ~ ' · ' ~ when %}
-{%- if m.drive %}{% set d = m.drive %}{% set tip = tip ~ ((' · ' ~ (d.miles|dist(1)) ~ ' ' ~ u.dist) if d.miles is not none else '') ~ ((' ' ~ heading(d.to|short_place)) if d.to else '') %}<a class="seg {{ s.label }}" style="{{ w }}" href="{{ root }}/drives/{{ d.id }}?vin={{ vin }}" data-tip="{{ tip }}" aria-label="{{ tip }}"></a>
+{%- if m.drive %}{% set d = m.drive %}{% set tip = tip ~ ((' · ' ~ (d.miles|dist(1)) ~ ' ' ~ u.dist) if d.miles is not none else '') ~ ((' ' ~ heading(d.to|short_place)) if d.to and not d.get('no_signal') else '') %}<a class="seg {{ s.label }}" style="{{ w }}" href="{{ root }}/drives/{{ d.id }}?vin={{ vin }}" data-tip="{{ tip }}" aria-label="{{ tip }}"></a>
 {%- elif m.charge %}{% set c = m.charge %}{% set tip = tip ~ ((' · ' ~ (c.kwh|num(1)) ~ ' kWh') if c.kwh else '') ~ ((' at ' ~ (c.where|short_place)) if c.where else '') %}<a class="seg {{ s.label }}" style="{{ w }}" href="{{ root }}/charges/{{ c.id }}?vin={{ vin }}" data-tip="{{ tip }}" aria-label="{{ tip }}"></a>
 {%- else %}<a class="seg {{ s.label }}" style="{{ w }}" href="{{ root }}/day?date={{ s.start|local('%Y-%m-%d') }}&vin={{ vin }}" data-tip="{{ tip }}" aria-label="{{ tip }}"></a>{% endif %}
 {%- else %}<span class="seg {{ s.label }}" style="{{ w }}" title="{{ s.label }} {{ s.start|local('%-I:%M %p') }} to {{ s.end|local('%-I:%M %p') }}"></span>{% endif %}{% endfor %}</div></div>
@@ -53,7 +53,7 @@
   {{ gauge(soc, c.get('charge_target')) }}
   <span class="pills">{% if t.drives %}{{ pill(t.drives ~ (' drive' if t.drives == 1 else ' drives') ~ ' · ' ~ (t.miles|dist) ~ ' ' ~ u.dist, 'drv') }}{% endif %}{% if sw[1] == 'driving' %}{{ pill('driving now', 'drv') }}{% endif %}{% if t.kwh and t.kwh >= 1 %}{{ pill('charged ' ~ (t.kwh|num) ~ ' kWh', 'chg') }}{% endif %}{% if sw[1] == 'charging' %}{{ pill('charging now', 'chg') }}{% endif %}</span>
   {% if c.get('ribbon') %}{{ strip(c.ribbon, ticks) }}{% endif %}
-  {% if c.get('last_drive') %}<span class="cc-last"><span class="row-t">{{ c.last_drive.start_date|when }}</span><span class="cc-last-m">{{ c.last_drive.from|short_place|places }} → {{ c.last_drive.to|short_place|places }}</span><b>{{ c.last_drive.miles|dist(1) }} {{ u.dist }}</b></span>{% endif %}
+  {% if c.get('last_drive') %}<span class="cc-last"><span class="row-t">{{ c.last_drive.start_date|when }}</span><span class="cc-last-m">{% if c.last_drive.get('no_signal') %}Offline{% else %}{{ c.last_drive.from|short_place|places }} → {{ c.last_drive.to|short_place|places }}{% endif %}</span><b>{{ c.last_drive.miles|dist(1) }} {{ u.dist }}</b></span>{% endif %}
 </a>
 {%- endmacro %}
 
@@ -69,7 +69,7 @@
   </div>
   <div class="chart-area"><svg class="chart-svg" role="img" aria-label="{{ data.primary.label }} over time, with what the car was doing underneath"></svg><div class="chart-hov" role="status" aria-live="polite"></div></div>
   {% set ks = [] %}{% for r in (data.lane or []) + (data.bands or []) %}{% if r[2] not in ks %}{% set _ = ks.append(r[2]) %}{% endif %}{% endfor %}
-  {% if ks|length > 1 or (data.bands or []) %}<div class="chart-key">{% for k, word in [('asleep', 'Asleep'), ('parked', 'Parked, awake'), ('caron', 'Car on, parked'), ('driving', 'Driving'), ('charging', 'Charging'), ('sentry', 'Sentry'), ('climate', 'Climate')] if k in ks %}<span><i class="k-{{ k }}"></i>{{ (data.bands|selectattr(2, 'equalto', k)|map(attribute=3)|first or word) if k in ('sentry', 'climate') and data.bands else word }}</span>{% endfor %}</div>{% endif %}
+  {% if ks|length > 1 or (data.bands or []) %}<div class="chart-key">{% for k, word in [('asleep', 'Asleep'), ('parked', 'Parked, awake'), ('caron', 'Car on, parked'), ('driving', 'Driving'), ('offline', 'Offline'), ('charging', 'Charging'), ('sentry', 'Sentry'), ('climate', 'Climate')] if k in ks %}<span><i class="k-{{ k }}"></i>{{ (data.bands|selectattr(2, 'equalto', k)|map(attribute=3)|first or word) if k in ('sentry', 'climate') and data.bands else word }}</span>{% endfor %}</div>{% endif %}
   <script type="application/json" class="chart-data">{{ data|tojson }}</script>
 </div>{% endif %}
 {%- endmacro %}

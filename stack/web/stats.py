@@ -69,7 +69,7 @@ def summarize(drives: list[dict], charges: list[dict], by: str, tz, capacity_kwh
         if d.get("destination_date") is None:
             continue
         r = row(bucket(d["start_date"], by, tz))
-        r["drives"] += 1
+        r["drives"] += not d.get("no_signal")
         r["miles"] += d.get("miles") or 0.0
         r["drive_h"] += (d["duration"].total_seconds() / 3600) if d.get("duration") else 0.0
         r["drive_cost"] += d.get("cost") or 0.0
@@ -92,7 +92,7 @@ def summarize(drives: list[dict], charges: list[dict], by: str, tz, capacity_kwh
     out = []
     for r in sorted(rows.values(), key=lambda x: x["period"], reverse=True):
         r["wh_per_mi"] = (r["used_kwh"] * 1000 / r["miles"]) if r["miles"] > 1 and r["used_kwh"] > 0 else None
-        r["cost_per_mi"] = (r["cost"] / r["miles"]) if r["miles"] > 1 and r["cost"] > 0 else None
+        r["cost_per_mi"] = (r["cost"] / r["miles"]) if r["miles"] > 1 and r["priced"] else None
         out.append(r)
     return out
 
@@ -244,7 +244,7 @@ def efficiency_bins(drives: list[dict], capacity_kwh: float | None, kwh_per_rate
 
     return {
         "temp": rows(temp_bins or TEMP_BINS, lambda d, miles, dur: d.get("temp_f")),
-        "speed": rows(SPEED_BINS, lambda d, miles, dur: (miles / (dur.total_seconds() / 3600)) if dur and dur.total_seconds() > 60 else None),
+        "speed": rows(SPEED_BINS, lambda d, miles, dur: (miles / (dur.total_seconds() / 3600)) if dur and dur.total_seconds() > 60 and not d.get("no_signal") else None),
     }
 
 
@@ -389,9 +389,10 @@ def charging_summary(charges: list[dict]) -> dict:
         if c.get("cost") is not None:
             priced += 1
             p["priced"] += 1
-        if c.get("cost_source") == "average" and c.get("cost") is not None:
+        if c.get("cost_source") in ("average", "charger") and c.get("cost") is not None:
             p["estimate"] = True
             estimate += c["cost"]
+        if c.get("cost_source") == "average" and c.get("cost") is not None:
             areas.add((c.get("rate_plan") or "").removesuffix(" average") or "regional")
         if kind == "topup":
             p["topups"] += 1

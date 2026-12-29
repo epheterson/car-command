@@ -366,3 +366,13 @@ def test_ticks_over_two_years_name_the_year():
     t0 = datetime(2023, 9, 9, tzinfo=timezone.utc)
     out = ticks(t0, datetime(2025, 10, 1, tzinfo=timezone.utc), ZoneInfo("America/Chicago"))
     assert out and all(label[-4:].isdigit() for _, label, _ in out), [label for _, label, _ in out]
+
+
+def test_two_long_runs_are_held_and_a_single_reading_stays_on_the_scale():
+    from chartdata import readings, series_chart
+
+    pts, _dots = readings([(T0, T0 + 7 * H, 11.4), (T0 + 7 * H, T0 + 8 * H, 0.0)], T0, T0 + 8 * H)
+    assert pts[1] == (T0 + 7 * H - H / 3600, 11.4), "seven hours at one power, not a slope down to nothing"
+    line = {"key": "full", "label": "Range", "unit": " mi", "series": [(T0, 380.0), (T0 + H, 386.0)], "scale": "steady"}
+    p = series_chart(T0, T0 + H, line, [], timezone.utc, [[T0.timestamp(), 450.0, "Measured"]])
+    assert p["primary"]["hi"] >= 450 and p["dots"][0][1] == 450.0 and "dots" not in series_chart(T0, T0 + H, line, [], timezone.utc)

@@ -147,8 +147,10 @@
     map.whenReady(function () { if (dark()) tone(layer.getMaplibreMap()); if (opts.still) keepStill(map, layer); });
     return map;
   }
-  function route(map, pts, colour, weight) {
+  // `off`: a stretch with no signal, dashed and straight, for it is not the road it took
+  function route(map, pts, colour, weight, off) {
     var w = weight || 3.5;
+    if (off) return L.layerGroup([L.polyline(pts, { color: colour, weight: Math.min(w, 3), dashArray: "6 8", interactive: false })]).addTo(map);
     return L.layerGroup([
       L.polyline(pts, { color: dark() ? "#141319" : "#FFFFFF", weight: w + 3, opacity: 0.9, interactive: false }),
       L.polyline(pts, { color: colour, weight: w, opacity: 0.95 })
@@ -207,13 +209,18 @@
     }
     var out = { route: base(cr, { zoomControl: false }), start: null, end: null };
     if (pts.length >= 2) draw(out.route, pts, colour, 4); else if (a && b) L.polyline([a, b], { color: colour, weight: 3, dashArray: "6 8" }).addTo(out.route);
+    // the end of a drive whose signal was lost: from the last reading to where the car was next heard, not the road
+    var gap = o.lost && b ? [o.lost, b] : null;
+    function dash(m) { if (gap) L.polyline(gap, { color: colour, weight: 3, dashArray: "6 8", interactive: false }).addTo(m); }
+    dash(out.route);
     ends(out.route, a, b, colour);
-    out.route.fitBounds(pts.length >= 2 ? pts : [a || b, b || a], { padding: [24, 24], maxZoom: 16 });
+    out.route.fitBounds(pts.length >= 2 ? pts.concat(gap || []) : [a || b, b || a], { padding: [24, 24], maxZoom: 16 });
     [["start", ca, a], ["end", cb, b]].forEach(function (c) {
       if (!c[2]) { c[1].parentNode.classList.add("trio-none"); return; }
       var m = base(c[1], { close: true, still: true, zoomControl: false, dragging: false, attributionControl: false });
       ["doubleClickZoom", "touchZoom", "boxZoom", "keyboard"].forEach(function (h) { if (m[h]) m[h].disable(); });
       if (pts.length >= 2) draw(m, pts, colour, 4);
+      dash(m);
       ends(m, c[0] === "start" ? a : null, c[0] === "end" ? b : null, colour);
       m.setView(c[2], o.zoom || 17);
       out[c[0]] = m;

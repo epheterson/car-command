@@ -46,10 +46,10 @@ def clean(rows: list[tuple], min_level: float = MIN_LEVEL) -> list[tuple]:
     return sorted((p for p in pts if mid * 2 / 3 <= p[2] <= mid * 1.5), key=lambda p: (p[1], p[0]))
 
 
-def measured(rows: list[tuple]) -> list[tuple]:
+def measured(rows: list[tuple], min_level: float = MIN_LEVEL) -> list[tuple]:
     """The charges that ended at 100 %, as clean() gives them, oldest first."""
     full = {(at, odo) for at, odo, _, level in rows if level is not None and level >= FULL_LEVEL}
-    return sorted(p for p in clean(rows) if (p[0], p[1]) in full)
+    return sorted(p for p in clean(rows, min_level) if (p[0], p[1]) in full)
 
 
 def dots(pts: list[tuple], units, tz, by: str = "date") -> list[list]:
@@ -144,7 +144,7 @@ def report(rows: list[tuple], start: float | None = None, min_level: float = MIN
         "ready_at": ready_at,
         "short": short,
         "points": bs,
-        "measured": measured(rows),
+        "measured": measured(rows, min_level),
         "charges": len(pts),
         "min_level": min_level,
         "now": now,
@@ -235,8 +235,8 @@ def chart(rep: dict, units, tz, by: str = "odo", versions=()) -> dict:
     mk = place((y, str(y.year)) for y in year_starts(first, last, tz))
     rug = place((at, v) for v, at in versions)
     if by == "odo":
-        odos = [b["odo"] for b in bs] + [p[1] for p in rep["measured"]]
-        x0, x1 = d(min(odos)), d(max(odos))
+        odos = [round(d(o), 1) for o in [b["odo"] for b in bs] + [p[1] for p in rep["measured"]]]  # as they are drawn
+        x0, x1 = min(odos), max(odos)
         ticks = [[t[0], t[1] + unit, t[2]] for t in chartdata.dist_ticks(x0, x1)]
         out = chartdata.distance_payload(x0, x1, primary, extras, ticks, unit, marks=mk, on=["trend"])
     else:

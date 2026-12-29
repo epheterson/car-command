@@ -58,3 +58,22 @@ def test_an_offline_row_is_gray_and_a_drive_is_not():
     for name in ("drives", "day", "timeline"):
         assert "offline=" in (here / "templates" / f"{name}.html").read_text()
     assert ".row-off .row-title" in (here / "static" / "style.css").read_text()
+
+
+def test_only_an_offline_row_is_marked_off():
+    import filters
+    from jinja2 import Environment, FileSystemLoader
+    from pathlib import Path
+
+    env = Environment(loader=FileSystemLoader(Path(__file__).parent / "templates"))
+    filters.register(env)
+    row = env.from_string("{% import '_parts.html' as parts %}{{ parts.row('/drives/1', '5:00 PM', 'Alpha', [], '6 mi', '', kind='drive', offline=off) }}")
+    assert "row-off" in row.render(off=True) and "row-off" not in row.render(off=False)
+
+
+def test_a_time_that_comes_twice_is_the_one_inside_the_stretch():
+    lo = datetime(2026, 11, 1, 7, 15, tzinfo=timezone.utc)  # 1:15 AM the second time, clocks just back
+    for text in ("01:30", "2026-11-01T01:30"):
+        assert gapstops.moment(text, lo, lo + timedelta(minutes=30), TZ).astimezone(timezone.utc) == lo + timedelta(minutes=15)
+    first = gapstops.moment("01:30", lo - timedelta(hours=1), lo + timedelta(minutes=30), TZ)
+    assert first.astimezone(timezone.utc) == lo - timedelta(minutes=45), "both inside: the first"

@@ -168,8 +168,9 @@ class Places:
                 near.append((dist / (1 + math.log10(1 + area)), {"name": name, "kind": kind, "distance_m": round(dist), "inside": False, "osm_id": oid}))
         out, seen = [], set()
         for _, c in sorted(inside, key=lambda x: x[0]) + sorted(near, key=lambda x: x[0]):
-            if c["name"].lower() not in seen:
-                seen.add(c["name"].lower())
+            key = (c["name"].lower(), c["kind"] == "charging station")  # a shop of the same name does not hide a charger
+            if key not in seen:
+                seen.add(key)
                 out.append(c)
         return out[:limit]
 

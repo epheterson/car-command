@@ -141,11 +141,17 @@ def classify_status(state: str | None, connection_state: str | None, charging_st
 
 
 def ribbon_segments(
-    states: Iterable[tuple[datetime, datetime, str]], charging: Iterable[tuple[datetime, datetime, str]], start: datetime, end: datetime, car_on: Iterable[tuple[datetime, datetime, object]] = ()
+    states: Iterable[tuple[datetime, datetime, str]],
+    charging: Iterable[tuple[datetime, datetime, str]],
+    start: datetime,
+    end: datetime,
+    car_on: Iterable[tuple[datetime, datetime, object]] = (),
+    offline: Iterable[tuple[datetime, datetime]] = (),
 ) -> list[dict]:
-    """Cut [start, end) into contiguous segments labelled sleeping/idle/caron/driving/charging.
+    """Cut [start, end) into contiguous segments labelled sleeping/idle/caron/driving/charging/offline.
     `car_on` rows (cc_car_on) are the car on and parked with no drive: they show as "caron"
-    over what the state says, under a charge.
+    over what the state says, under a charge. `offline` spans are the car out of reach: what its
+    state says there is its last word repeated, so "driving" and nothing logged show as "offline".
 
     `states` rows are (first_date, last_date, STATE) with STATE from the vehicle
     state table (OFFLINE, PARKED, IGNITION_ON, DRIVING); `charging` rows are the
@@ -157,8 +163,8 @@ def ribbon_segments(
     if total <= 0:
         return []
     cuts = {start, end}
-    car_on = list(car_on)
-    for a, b, _ in list(states) + list(charging) + car_on:
+    car_on, offline = list(car_on), list(offline)
+    for a, b, *_ in list(states) + list(charging) + car_on + offline:
         for t in (a, b):
             if start < t < end:
                 cuts.add(t)
@@ -167,6 +173,10 @@ def ribbon_segments(
     charging = list(charging)
 
     def label_at(t: datetime) -> str:
+        label = logged_at(t)
+        return "offline" if label in ("driving", "unknown") and any(a <= t < b for a, b in offline) else label
+
+    def logged_at(t: datetime) -> str:
         for a, b, s in charging:
             if a <= t < b and s == "CHARGING":
                 return "charging"
@@ -214,10 +224,10 @@ def humanize_duration(delta: timedelta | None) -> str:
     return f"{h} h" + (f" {m} min" if m else "")
 
 
-def daily_breakdown(states: list[tuple[datetime, datetime, str]], charging: list[tuple[datetime, datetime, str]], days: int, tz, now: datetime) -> list[dict]:
+def daily_breakdown(states: list[tuple[datetime, datetime, str]], charging: list[tuple[datetime, datetime, str]], days: int, tz, now: datetime, offline=()) -> list[dict]:
     """The last `days` local days, today included and ending at `now`."""
     today = now.astimezone(tz).date()
-    return days_between(states, charging, today - timedelta(days=days - 1), today, tz, now)
+    return days_between(states, charging, today - timedelta(days=days - 1), today, tz, now, offline=offline)
 
 
 # Hours of nothing logged that a wake from sleep can sit inside. TeslaFi polls an asleep car
@@ -233,7 +243,7 @@ def wakes_per_day(days: list[dict]) -> float | None:
     return sum(d["wakeups"] for d in days) / known * 24 if known > 0 else None
 
 
-def days_between(states: list[tuple[datetime, datetime, str]], charging: list[tuple[datetime, datetime, str]], first_day, last_day, tz, now: datetime, car_on=()) -> list[dict]:
+def days_between(states: list[tuple[datetime, datetime, str]], charging: list[tuple[datetime, datetime, str]], first_day, last_day, tz, now: datetime, car_on=(), offline=()) -> list[dict]:
     """Per local day from first_day to last_day inclusive, hours spent in each
     label and how many times the car woke. Days run midnight to midnight in
     `tz`; a day that is still running ends at `now`; days after `now` are
@@ -249,18 +259,18 @@ def days_between(states: list[tuple[datetime, datetime, str]], charging: list[tu
         if day_start >= local_now:
             break
         day_end = min(day_start + timedelta(days=1), local_now)
-        segs = ribbon_segments(states, charging, day_start, day_end, car_on)
+        segs = ribbon_segments(states, charging, day_start, day_end, car_on, offline)
         span_h = _span_s(day_start, day_end) / 3600
         hours = {"sleeping": 0.0, "idle": 0.0, "driving": 0.0, "charging": 0.0, "unknown": 0.0}
         wakeups = 0
         prev = None
         for s in segs:
-            hours["idle" if s["label"] == "caron" else s["label"]] += s["width"] * span_h  # the car on, parked, is awake parked time
-            if prev == "sleeping" and s["label"] not in ("sleeping", "unknown"):
+            hours[{"caron": "idle", "offline": "unknown"}.get(s["label"], s["label"])] += s["width"] * span_h  # the car on, parked, is awake parked time
+            if prev == "sleeping" and s["label"] not in ("sleeping", "unknown", "offline"):
                 wakeups += 1
             # a short unlogged gap (the poll interval of an asleep car, where the wake itself
             # happened) does not forget what came before it; a long one does
-            if s["label"] != "unknown" or s["width"] * span_h > WAKE_GAP_H:
+            if s["label"] not in ("unknown", "offline") or s["width"] * span_h > WAKE_GAP_H:
                 prev = s["label"]
         known = span_h - hours["unknown"]
         out.append(

@@ -164,13 +164,25 @@ ALTER TABLE cc_charge_meter ADD COLUMN IF NOT EXISTS carried DOUBLE PRECISION NO
 """ + chargers.DDL
 
 
+# A drive whose signal was lost and that ended where the car was next heard (cc_early_ends): the levels and range at its
+# end are still those of the last reading, so its missed miles would cost nothing. They are taken at the rate of the
+# miles before, and never below the next real reading, which has the hours parked in it too.
+LOST_END = "LEFT JOIN cc_early_ends ee ON ee.trip_id = t.id AND ee.new_end = t.destination_date AND ee.old_odometer > t.start_odometer"
+
+
+def _at_end(was: str, now: str, after: str) -> str:
+    ran = "(t.destination_odometer - t.start_odometer) / (ee.old_odometer - t.start_odometer)"
+    return f"CASE WHEN ee.trip_id IS NULL OR {was} < {now} THEN {now} ELSE GREATEST({was} - ({was} - {now}) * {ran}, CASE WHEN {after} <= {now} THEN {after} END) END"
+
+
 def fill_trip_facts(conn, vin: str) -> int:
     """Battery level at the start and end of every finished trip that has no facts yet. One statement."""
     cur = conn.execute(
-        """
+        f"""
         INSERT INTO cc_trip_facts (trip_id, level_start, level_end, temp_f, range_start, range_end)
-        SELECT t.id, ls.level, le.level, tp.outside_temperature, rs.range, re.range
+        SELECT t.id, ls.level, {_at_end("ls.level", "le.level", "la.level")}, tp.outside_temperature, rs.range, {_at_end("rs.range", "re.range", "ra.range")}
         FROM trips t
+        {LOST_END}
         -- Resolved here rather than inside each lateral: see RATED_MILE_SOURCE for what
         -- the planner does when the drive id is only known inside one.
         LEFT JOIN drives dv ON dv.vin = t.vin
@@ -183,6 +195,10 @@ def fill_trip_facts(conn, vin: str) -> int:
                            WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date <= t.start_date ORDER BY l.first_date DESC LIMIT 1) ls ON TRUE
         LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l
                            WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date <= t.destination_date ORDER BY l.first_date DESC LIMIT 1) le ON TRUE
+        LEFT JOIN LATERAL (SELECT r.range FROM drive_ranges r
+                           WHERE ee.trip_id IS NOT NULL AND r.drive_id = dv.id AND r.first_date > t.destination_date ORDER BY r.first_date LIMIT 1) ra ON TRUE
+        LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l
+                           WHERE ee.trip_id IS NOT NULL AND (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date > t.destination_date ORDER BY l.first_date LIMIT 1) la ON TRUE
         LEFT JOIN LATERAL (SELECT o.outside_temperature FROM outside_temperatures o
                            WHERE o.vin = t.vin AND o.first_date <= t.start_date AND o.last_date >= t.start_date - interval '6 hours'
                            ORDER BY o.first_date DESC LIMIT 1) tp ON TRUE
@@ -1271,7 +1287,8 @@ def drop_orphans(conn) -> None:
 # or a different end: before rebuilds dropped the facts of a session whose end moved
 # (history.moved_ends), a drive first written mid-drive kept its levels from that moment.
 STALE_TRIPS_SQL = """
-        WITH page AS (SELECT t.id FROM trips t WHERE t.vin = %s AND t.start_date >= %s AND t.id > %s AND t.destination_date IS NOT NULL ORDER BY t.id LIMIT %s)
+        WITH page AS (SELECT t.id FROM trips t WHERE t.vin = %s AND t.start_date >= %s AND t.id > %s AND t.destination_date IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM cc_early_ends ee WHERE ee.trip_id = t.id AND ee.new_end = t.destination_date) ORDER BY t.id LIMIT %s)  -- a lost end's are worked out, not read
         SELECT t.id, t.start_date, t.destination_odometer - t.start_odometer AS miles,
                f.level_start, f.level_end, f.range_start, f.range_end,
                ls.level AS now_level_start, le.level AS now_level_end, rs.range AS now_range_start, re.range AS now_range_end

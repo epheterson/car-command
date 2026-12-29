@@ -28,7 +28,7 @@
     <div id="pd-map" class="pd-map" role="application" aria-label="Map of {{ p.name or 'the new place' }}: drag the pin to move it"
       data-lat="{{ p.latitude if p.latitude is not none else '' }}" data-lon="{{ p.longitude if p.longitude is not none else '' }}" data-r="{{ p.radius_m or 150 }}"
       data-pts='{{ (st.points if st else [])|tojson }}' data-parts='{{ (p.parts or [])|tojson }}'{% if not new %} data-around="{{ root }}/places/{{ p.id }}/around"{% endif %}></div>
-    {% if new %}<p class="muted small">Tap the map to {{ "put" if p.latitude is none else "move" }} the pin.{% if not public_tiles and not satellite %} <a href="{{ root }}/settings/maps">Turn on streets</a>{% endif %}</p>{% endif %}
+    {% if new %}<p class="muted small">Tap the map to {{ "put" if p.latitude is none else "move" }} the pin.{% if not public_tiles %} <a href="{{ root }}/settings/maps">Turn on streets</a>{% endif %}</p>{% endif %}
   </div>
   {% if not new %}<div class="group-b pd-read" data-pd-read>
     <div class="set-row"><span class="set-l">Address</span><span class="set-v">{{ p.user_address or looked or '–' }}</span></div>
@@ -152,7 +152,7 @@
   }
   // `byOwner`: the owner put the pin here (a drag, a picked address), so Save moves the place
   function set(ll, byOwner) {
-    latIn.value = ll.lat.toFixed(6); lonIn.value = ll.lng.toFixed(6);
+    latIn.value = ll.lat.toFixed(6); lonIn.value = L.latLng(ll).wrap().lng.toFixed(6);  // panned round the world, the pin is still here
     if (byOwner && moved) { moved.value = "1"; editing(); }
     if (save) save.disabled = false;
   }

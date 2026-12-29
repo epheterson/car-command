@@ -6,7 +6,7 @@ profile for a drive's row. Pure: lists in, lists out."""
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 
 # Speed bands, in the units on screen: the same steps on every drive, so one drive's blue
 # means what another's does. The last band is open-ended.
@@ -117,3 +117,19 @@ def elevation_spark(series: list[tuple[datetime, float]], n: int = 48) -> dict |
     step = 100 / (n - 1)
     d = "M0,20 " + " ".join(f"L{i * step:.1f},{y:.1f}" for i, y in enumerate(ys)) + " L100,20 Z"
     return {"d": d, "lo": lo, "hi": hi}
+
+
+QUIET = timedelta(minutes=10)  # readings further apart are a silence, not a road (driverebuild.GAP)
+
+
+def runs(track: list[dict]) -> list[dict]:
+    """A drive's readings as the lines a map draws: {"pts": [[lat, lon], ...], "off"}, `off` the straight
+    line across a silence, which is not the road it took."""
+    out, line = [], []
+    for before, p in zip([None, *track], track):
+        at = [p["latitude"], p["longitude"]]
+        if before and p["at"] - before["at"] >= QUIET:
+            out += [{"pts": line, "off": False}, {"pts": [line[-1], at], "off": True}]
+            line = []
+        line.append(at)
+    return [r for r in [*out, {"pts": line, "off": False}] if len(r["pts"]) >= 2]

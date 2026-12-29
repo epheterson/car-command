@@ -25,6 +25,10 @@ in time order:
   woke a minute into the next drive.
   That drive starts from the parked spot and odometer instead, earlier by the missed miles at the first reading's
   speed (LATE_START_MPH at least, never more than LATE_START_MAX), and keeps its id.
+- A lost end is not a drive of its own either: when the signal went while the car was moving and the next word from it is
+  that it is parked, a few miles on, the drive went on to there. It ends at the parked spot and odometer instead, later by
+  the missed miles at its last speed (the same bounds as a missed start), and cc_early_ends holds what it was. This needs
+  no drive after it: the parked reading is enough.
 - Never over a real drive: nothing is written where any trip overlaps the stretch. Once filled the pair
   has no step left, so a rerun finds nothing.
 Pure: trips and readings in, drives to add out. history.apply_gap_drives writes them.
@@ -33,6 +37,7 @@ Pure: trips and readings in, drives to add out. history.apply_gap_drives writes 
 from __future__ import annotations
 
 import argparse
+import bisect
 import math
 import os
 import sys
@@ -60,6 +65,16 @@ CREATE TABLE IF NOT EXISTS cc_late_starts (
     old_lat    DOUBLE PRECISION,
     old_lon    DOUBLE PRECISION
 );
+CREATE TABLE IF NOT EXISTS cc_early_ends (
+    trip_id    INTEGER PRIMARY KEY,
+    vin        VARCHAR NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    old_end    TIMESTAMPTZ NOT NULL,
+    old_odometer DOUBLE PRECISION,
+    old_lat    DOUBLE PRECISION,
+    old_lon    DOUBLE PRECISION,
+    new_end    TIMESTAMPTZ NOT NULL  -- it describes the drive only while the drive still ends here
+);
 """
 MIN_MILES = 0.5  # a step under this is a rounded odometer, not a drive nobody saw
 MAX_MPH = 150.0  # a step the time between cannot hold is a bad reading
@@ -67,8 +82,9 @@ LEVEL_NEAR = timedelta(minutes=20)  # a battery level further from a drive's end
 SLOW_MPH = 10.0  # a stretch this slow on average, or longer than LONG, did not take that long driving: its times are a window
 LONG = timedelta(hours=1)
 LIVE_KEY = "nosignal_live_since"  # cc_state: when the automatic fill first ran; it fills only silences that began after
-LATE_START_MPH = 15.0  # the slowest speed a missed start is reckoned at
+LATE_START_MPH = 15.0  # the slowest speed a missed start or a lost end is reckoned at
 LATE_START_MAX = timedelta(minutes=15)  # longer than this at the first reading's speed is not a missed start
+PARKED = ("Idle", "Sleeping", "Charging")  # the recorder's words for a car that is not on
 RECENT = timedelta(days=14)  # what the automatic fill looks back over; older history is filled by hand (make fill-gaps)
 
 
@@ -135,6 +151,54 @@ def _late_start(fixes: list[dict], b: dict, t0: datetime, miles: float) -> datet
     return None if took > LATE_START_MAX else max(t0, b["start"] - took)
 
 
+def _parked(f: dict) -> bool:
+    """Whether this reading says the car was parked. A stop with the car on may be a light."""
+    return not (f.get("speed") or 0) > 0 and f.get("state") in (None, *PARKED)
+
+
+def _early_end(fixes: list[dict], times: list[datetime], a: dict, b: dict | None, charges: list[dict]) -> dict | None:
+    """Where drive `a` really ended when the signal was lost while it was moving and the car was next heard parked: the
+    end pushed on to that spot and odometer, by the missed miles at the last speed. `b` is the drive after it, if any.
+    None when it was not moving when last seen, is not parked when next heard, or the miles need longer than
+    LATE_START_MAX."""
+    k = bisect.bisect_right(times, a["end"])
+    last = fixes[k - 1] if k else None
+    if last is None or a["end"] - last["at"] > timedelta(seconds=1) or not (last.get("speed") or 0) > 0:
+        return None
+    far = next((f for f in fixes[k:] if f.get("odo") is not None), None)
+    if b is not None and (far is None or far["at"] >= b["start"]):
+        seen = [f for f in fixes[k:] if b["start"] <= f["at"] <= b["start"] + timedelta(minutes=2)]
+        if not seen or any((f.get("speed") or 0) > 0 for f in seen):
+            return None  # heard again already driving
+        far = {"at": b["start"], "odo": b["odo0"], "lat": b["lat0"], "lon": b["lon0"]}
+    if far is None or far["odo"] is None or far.get("lat") is None or not _parked(far):
+        return None
+    miles = far["odo"] - a["odo1"]
+    hours = (far["at"] - a["end"]).total_seconds() / 3600
+    took = timedelta(hours=miles / max(float(last["speed"]), LATE_START_MPH))
+    if miles < MIN_MILES or hours <= 0 or miles / hours > MAX_MPH or took > LATE_START_MAX:
+        return None
+    end = min(far["at"], a["end"] + took)
+    if any(c["start"] < end and c["end"] > a["end"] for c in charges):
+        return None
+    return {
+        "early_end": a["id"],
+        "heard": far["at"],
+        "start": a["end"],
+        "end": end,
+        "start_odometer": a["odo1"],
+        "destination_odometer": far["odo"],
+        "start_lat": a["lat1"],
+        "start_lon": a["lon1"],
+        "end_lat": far["lat"],
+        "end_lon": far["lon"],
+        "miles": miles,
+        "kwh": None,
+        "note": None,
+        "window": False,
+    }
+
+
 def is_window(start: datetime, end: datetime, miles: float) -> bool:
     """Whether a filled drive's times only bound it: the silence is much longer than the distance needs."""
     hours = (end - start).total_seconds() / 3600
@@ -147,7 +211,16 @@ def plan(trips: list[dict], fixes: list[dict], capacity: float | None = None, si
     lon1); `fixes` cc_positions rows (at, lat, lon, odo, level). Only stretches ending at or after `since`."""
     ts = sorted(trips, key=lambda t: t["start"])
     fixes = sorted(fixes, key=lambda f: f["at"])
+    times = [f["at"] for f in fixes]
     out = []
+    for i, a in enumerate(ts):
+        b = ts[i + 1] if i + 1 < len(ts) else None
+        if a["end"] is None or a["odo1"] is None or (begun_after is not None and a["end"] < begun_after):
+            continue
+        ended = _early_end(fixes, times, a, b, list(charges))
+        if ended is not None and (since is None or ended["heard"] >= since):
+            out.append(ended)
+            ts[i] = dict(a, end=ended["end"], odo1=ended["destination_odometer"], lat1=ended["end_lat"], lon1=ended["end_lon"])
     for a, b in zip(ts, ts[1:]):
         if a["end"] is None or b["end"] is None or a["odo1"] is None or b["odo0"] is None or b["start"] <= a["end"]:
             continue
@@ -214,6 +287,8 @@ def line(g: dict, tz) -> str:
     """One planned drive as a line for the dry run."""
     if g.get("late_start"):
         return f"missed start   {g['start'].astimezone(tz):%Y-%m-%d %H:%M} -> {g['end'].astimezone(tz):%H:%M}, {g['miles']:.1f} mi joins the drive that follows (odometer {g['start_odometer']:.1f} -> {g['destination_odometer']:.1f})"
+    if g.get("early_end"):
+        return f"lost end       {g['start'].astimezone(tz):%Y-%m-%d %H:%M} -> {g['end'].astimezone(tz):%H:%M}, {g['miles']:.1f} mi joins the drive before it (odometer {g['start_odometer']:.1f} -> {g['destination_odometer']:.1f})"
     kwh = (f", {g['kwh']:.1f} kWh" if g.get("kwh") else "") + (", times are a window" if g.get("window") else "")
     return f"no-signal drive {g['start'].astimezone(tz):%Y-%m-%d %H:%M} -> {g['end'].astimezone(tz):%H:%M}, {g['miles']:.1f} mi (odometer {g['start_odometer']:.1f} -> {g['destination_odometer']:.1f}){kwh}"
 
@@ -255,3 +330,10 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def heir(gap: dict, starts: dict[int, datetime]) -> int | None:
+    """Which removed stretch (id -> when it began) this one is, begun again at another moment by a fuller import:
+    the nearest that began inside it or within an hour of it."""
+    near = {i: abs(at - gap["start"]) for i, at in starts.items() if gap["start"] <= at < gap["end"] or abs(at - gap["start"]) <= timedelta(hours=1)}
+    return min(near, key=near.get) if near else None

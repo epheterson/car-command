@@ -694,7 +694,7 @@ def test_detail_templates_render_with_plausible_rows():
                 "climate_h": 0.1,
                 "battery_used": 10.0,
             },
-            "routes": [[[40.71, -74.00], [40.76, -73.99]]],
+            "routes": [{"pts": [[40.71, -74.00], [40.76, -73.99]], "off": False}],
             "chart": {
                 "t0": 0,
                 "t1": 86400,
@@ -1774,9 +1774,9 @@ def test_single_car_now_leads_with_state_and_lists_rows():
     assert "no drives today" not in quiet and "no charge today" not in quiet and "No drives yet" in quiet, "a day with nothing says nothing"
     # a parked car with drives today: the car close up, and beside it a second map of the day's drives
     here = dict(car, lat=39.78, lon=-89.65)
-    pathed = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[[[39.7, -89.6], [39.78, -89.65]]], path_kind="today"), today={"drives": 2, "miles": 9.0})
-    assert 'id="map-day"' in pathed and "[[[39.7, -89.6], [39.78, -89.65]]]" in pathed and "Today · 2 drives · 9 mi" in pathed
-    last = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[[[39.7, -89.6], [39.78, -89.65]]], path_kind="last"), today=None)
+    pathed = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[{"pts": [[39.7, -89.6], [39.78, -89.65]], "off": False}], path_kind="today"), today={"drives": 2, "miles": 9.0})
+    assert 'id="map-day"' in pathed and "[[39.7, -89.6], [39.78, -89.65]]" in pathed and "Today · 2 drives · 9 mi" in pathed
+    last = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[{"pts": [[39.7, -89.6], [39.78, -89.65]], "off": False}], path_kind="last"), today=None)
     assert "<figcaption>Last drive" in last
     still = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[]), today=None)
     assert 'id="map"' in still and 'id="map-day"' not in still and 'class="maps2 one"' in still, "no route, one map"

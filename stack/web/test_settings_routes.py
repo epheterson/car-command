@@ -642,4 +642,4 @@ def test_a_price_that_makes_no_plan_is_refused_and_kept_on_the_page(bare, client
     r = client.post("/settings/money", data=form(bare, {"plan": "Night </script>", "from0": "", "off0": "", "part0": "", "peak0": "0.5", "dc_price": "0.4"}))
     assert r.status_code == 400 and saved == [], "nothing is half saved"
     assert "Not saved. Add the off-peak price." in r.text and "Saved.</p>" not in r.text
-    assert '"peak0": "0.5"' in r.text and "Night </script>" not in r.text, "what was typed comes back, as data"
+    assert '"peak0": "0.5"' in r.text and '"plan": "Night \\u003c/script\\u003e"' in r.text and "Night </script>" not in r.text, "what was typed comes back, as data"

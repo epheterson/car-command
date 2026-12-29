@@ -299,3 +299,20 @@ def test_a_route_with_an_unnamed_end_filters_to_exactly_its_drives():
     assert ids(frm_id=7, to_id=1) == [1, 2] and ids(frm_id=1, to_id=7) == [3, 4], "one way each"
     assert ids(frm="Elm Street, Springfield", to="Home") == [1, 2, 5, 6], "by name, two found places that share a name are one: the id is what tells them apart"
     assert ids(frm_id=999, to_id=1, both_ways=True) == [], "an id no drive has matches nothing, not everything"
+
+
+def test_an_offline_stretch_is_miles_and_a_free_period_costs_nothing_a_mile():
+    t = datetime(2026, 3, 2, 17, 0, tzinfo=PT)
+    d = {"start_date": t, "destination_date": t + timedelta(minutes=30), "miles": 10.0}
+    ch = {"session_start_date": t, "session_end_date": t + timedelta(hours=1), "kwh": 20.0, "cost": 0.0}
+    r = summarize([d, dict(d, no_signal=True)], [ch], "month", PT, None)[0]
+    assert r["drives"] == 1 and r["miles"] == 20.0 and r["cost_per_mi"] == 0
+    assert summarize([d], [dict(ch, cost=None)], "month", PT, None)[0]["cost_per_mi"] is None, "no price is not free"
+
+
+def test_a_place_priced_from_the_last_visit_is_an_estimate():
+    from stats import charging_summary
+
+    t = datetime(2026, 3, 2, 17, 0, tzinfo=PT)
+    s = charging_summary([{"session_start_date": t, "session_end_date": t + timedelta(hours=1), "kwh": 20.0, "cost": 10.0, "cost_source": "charger", "where": "Alpha", "charging_type": "DC"}])
+    assert s["places"][0]["estimate"] and s["estimate_cost"] == 10.0 and s["estimate_areas"] == []

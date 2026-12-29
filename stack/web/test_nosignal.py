@@ -217,3 +217,30 @@ def test_a_no_signal_drive_made_again_takes_back_its_id(monkeypatch):
     wrote.clear()
     history.fill_gaps(Conn(), "ALPHA", at)
     assert wrote[1] == 77 and wrote[0][0].count("%s") == len(wrote[0][1])
+
+
+def test_out_of_reach_is_its_own_state_on_the_strip():
+    from units import days_between, ribbon_segments
+
+    t = lambda h: datetime(2026, 3, 2, h, 0, tzinfo=timezone.utc)  # noqa: E731
+    states = [(t(0), t(8), "PARKED"), (t(8), t(12), "DRIVING"), (t(16), t(24 - 1), "OFFLINE")]
+    got = [(s["label"], s["start"].hour) for s in ribbon_segments(states, [], t(0), t(20), offline=[(t(9), t(14)), (t(17), t(18))])]
+    assert got == [("idle", 0), ("driving", 8), ("offline", 9), ("unknown", 14), ("sleeping", 16)], "the last word repeated is not driving, and what it did say stands"
+    day = days_between(states, [], t(0).date(), t(0).date(), timezone.utc, t(20), offline=[(t(9), t(14))])[0]
+    assert day["hours"]["driving"] == 1 and day["hours"]["unknown"] == 7, "five hours unheard and two not logged: neither is time on the road"
+
+
+def test_a_silence_is_its_own_line_on_a_map():
+    import driveview
+
+    t0 = datetime(2026, 3, 2, 17, 0, tzinfo=timezone.utc)
+    p = [{"at": t0 + timedelta(minutes=m), "latitude": 39.0 + m / 100, "longitude": -89.0} for m in (0, 1, 2, 30, 31)]
+    assert [(len(r["pts"]), r["off"]) for r in driveview.runs(p)] == [(3, False), (2, True), (2, False)]
+    assert driveview.runs([p[0], p[3]]) == [{"pts": [[39.0, -89.0], [39.3, -89.0]], "off": True}], "an Offline stretch: only where it was lost and found"
+    assert driveview.runs(p[:1]) == driveview.runs([]) == []
+
+
+def test_a_stretch_begun_again_at_another_moment_keeps_what_was_said_of_it():
+    g = {"start": T0, "end": T0 + 90 * M}
+    assert nosignal.heir(g, {1: T0 - 50 * M, 2: T0 + 20 * M}) == 2, "the nearest"
+    assert nosignal.heir(g, {1: T0 - 50 * M}) == 1 and nosignal.heir(g, {3: T0 + 90 * M, 4: T0 - 61 * M}) is None

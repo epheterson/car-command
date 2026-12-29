@@ -32,7 +32,9 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 - **A finished drive or charge from TeslaMate shows within about a minute** instead of up to ten, on the Calendar, Statistics and the Map. Thanks to @opdx0.
 - **TeslaMate's positions take far less room:** one each five seconds is kept instead of several a second. Thanks to @opdx0.
 - **A charge's chart is a smooth line** through the car's own readings, with a dot on each, instead of steps.
-- **Stretches with no signal read Offline** instead of posing as a drive: the miles and energy still count, the number of drives does not.
+- **A drive that loses its signal on the way stays one drive:** when the car was moving either side of the silence and its miles account for the time, the pieces are joined and that stretch is dashed on the map. A silence with 7 minutes or more nothing explains, a charge in it, or over an hour long is still its own Offline stretch, and a joined drive can be split on its page.
+- **A drive that loses its signal ends where the car parked:** when it is next heard from parked a few miles on, those miles join the drive, with the arrival estimated from its last speed and that stretch dashed on the map. It shows as soon as the parked reading arrives, not after the next drive.
+- **Stretches with no signal read Offline** instead of posing as a drive: the miles and energy still count, the number of drives does not. The day's strip hatches them and maps draw them dashed, and they set no driving records.
 - **The credit on maps is shorter:** Leaflet | © OpenMapTiles, OpenStreetMap, in smaller type.
 - **Lucid connector 0.5.1** (was 0.4.0), which adds the region and reads more of what the car reports.
 - **Dependencies:** psycopg 3.3.11.

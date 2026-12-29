@@ -10,8 +10,8 @@
 // (a series of estimates) where readings otherwise step.
 (function () {
   var NS = "http://www.w3.org/2000/svg";
-  var WORD = { asleep: "Asleep", parked: "Parked", caron: "Car on, parked", driving: "Driving", charging: "Charging", unknown: "Not logged" };
-  var SINCE = { drive: "since leaving", charge: "since plug-in" };
+  var WORD = { asleep: "Asleep", parked: "Parked", caron: "Car on, parked", driving: "Driving", charging: "Charging", offline: "Offline", unknown: "Not logged" };
+  var SINCE = { drive: "since leaving", charge: "since plug-in", offline: "since signal lost" };
   // the figures whose change since the start means something; a change in volts or the outside
   // temperature since plug-in is noise, and "0°F" reads as a temperature
   var DELTA = { level: 1, range: 1, elevation: 1, full: 1 };
@@ -176,8 +176,10 @@
       G.extra = el("g", {});  // after the fill, so the extra lines are not tinted by it
       if (LANE_H) {
         el("rect", { x: L, y: LANE_Y, width: PW, height: LANE_H, rx: 3, "class": "lane-bg" });
+        var hatch = el("pattern", { id: gid + "o", width: 5, height: 5, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
+        hatch.appendChild(el("rect", { width: 2, height: 5, "class": "hatch" }));
         (data.lane || []).forEach(function (s) {
-          el("rect", { x: X(s[0]), y: LANE_Y, width: Math.max(s[2] === "driving" ? 2 : 0.6, X(s[1]) - X(s[0])), height: LANE_H, "class": "ln-" + s[2] });
+          el("rect", { x: X(s[0]), y: LANE_Y, width: Math.max(s[2] === "driving" ? 2 : 0.6, X(s[1]) - X(s[0])), height: LANE_H, "class": "ln-" + s[2] }).style.fill = s[2] === "offline" ? "url(#" + gid + "o)" : "";
         });
       }
       if (SP) {
@@ -226,13 +228,13 @@
     function card(t) {
       while (hov.firstChild) hov.removeChild(hov.firstChild);
       var ev = eventAt(t), ln = laneAt(t), bd = bandAt(t), mk = markAt(t);
-      var kind = ev ? (ev.kind === "drive" ? "driving" : "charging") : (ln ? ln[2] : "unknown");
+      var kind = ev ? ({ drive: "driving", offline: "offline" }[ev.kind] || "charging") : (ln ? ln[2] : "unknown");
       var nm = P.names ? P.names[idx(P.points, t)] : null;
       node("div", "hv-when", nm || (dist ? num(t) + (data.xunit || "") : when.format(new Date(t * 1000))), hov);
       if (hasLane) {
         var st = node("div", "hv-state", null, hov);
         node("i", "k-" + kind, null, st);
-        node("span", null, WORD[kind] + (ev && ev.title ? " · " + ev.title : "") + (ev ? " · " + hm(t - ev.a) + " in" : ""), st);
+        node("span", null, (ev && ev.kind === "offline" ? ev.title : WORD[kind] + (ev && ev.title ? " · " + ev.title : "")) + (ev ? " · " + hm(t - ev.a) + " in" : ""), st);
       }
       // every line's figure, the ones drawn first; inside a drive or charge, each one's change since it began
       var figs = node("div", "hv-figs", null, hov), rows = [P].concat(on, SP ? [SP] : [], EX.filter(function (x) { return on.indexOf(x) < 0; }));

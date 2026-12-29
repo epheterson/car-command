@@ -191,3 +191,11 @@ def test_a_charging_station_is_one_whatever_it_is_filed_under_and_by_its_network
     build(seq, tmp_path / "c.sqlite")
     got = [(c["name"], c["kind"]) for c in Places(tmp_path / "c.sqlite").candidates(39.8, -89.65)]
     assert got == [("Alpha Charging", "charging station"), ("Bravo Power", "charging station")]
+
+
+def test_a_shop_of_the_same_name_does_not_hide_a_charger(tmp_path):
+    seq, db = tmp_path / "two.geojsonseq", tmp_path / "two.sqlite"
+    two = [("n1", {"shop": "convenience", "name": "Bravo Power"}, 39.9), ("n2", {"amenity": "charging_station", "network": "Bravo Power"}, 39.9001)]
+    seq.write_text("\n".join(json.dumps({"type": "Feature", "id": i, "properties": p, "geometry": {"type": "Point", "coordinates": [-89.9, lat]}}) for i, p, lat in two))
+    build(seq, db)
+    assert [c["kind"] for c in Places(db).candidates(39.9, -89.9)] == ["convenience", "charging station"]

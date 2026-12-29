@@ -4,26 +4,28 @@ name nothing knows the place of, and `at` (ISO text) is None when no time was gi
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 
 MOST = 12
 
 
 def moment(text: str, start: datetime, end: datetime, tz) -> datetime | None:
     """A clock time ("17:30"), or a date and time, inside the stretch; None when it is not one or falls outside.
-    A clock time is the first one after the signal went."""
+    A clock time is the first one after the signal went; one that comes twice, when the clocks go back, is the
+    one inside the stretch."""
     try:
         if "T" in text:
-            at = datetime.fromisoformat(text)
-            at = at if at.tzinfo else at.replace(tzinfo=tz)
+            days = [datetime.fromisoformat(text)]
         else:
-            lo = start.astimezone(tz)
-            at = datetime.combine(lo.date(), time.fromisoformat(text), tzinfo=tz)
-            if at < lo.replace(second=0, microsecond=0):
-                at = datetime.combine(lo.date() + timedelta(days=1), at.time(), tzinfo=tz)
+            day = start.astimezone(tz).date()
+            days = [datetime.combine(day + timedelta(days=k), time.fromisoformat(text)) for k in (0, 1)]
     except ValueError:
         return None
-    return at if start - timedelta(minutes=1) <= at <= end else None
+    for d in days:
+        for at in [d] if d.tzinfo else [d.replace(tzinfo=tz, fold=f) for f in (0, 1)]:
+            if start - timedelta(minutes=1) <= at.astimezone(timezone.utc) <= end:
+                return at
+    return None
 
 
 def add(stops: list[dict] | None, name: str, lat: float | None, lon: float | None, at: datetime | None) -> list[dict]:

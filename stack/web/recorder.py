@@ -378,9 +378,10 @@ class Recorder:
             # just started: a car out of reach is handed back with its last values for hours, and writing those again
             # stamped now made it look on the road (reach) after every restart
             with self.connect() as conn:
-                row = conn.execute("SELECT latitude, longitude, odometer, state FROM cc_positions WHERE vin = %s ORDER BY at DESC LIMIT 1", (car["vin"],)).fetchone()
+                row = conn.execute("SELECT latitude, longitude, odometer, state, import_id FROM cc_positions WHERE vin = %s ORDER BY at DESC LIMIT 1", (car["vin"],)).fetchone()
             if row:
-                self.lasts[car["vin"]] = row
+                # an import names its states in its own words: a different word is no change of state
+                self.lasts[car["vin"]] = row if row.get("import_id") is None else {**row, "state": now["state"]}
         if not should_record(self.lasts.get(car["vin"]), now):
             return False
         with self.connect() as conn:

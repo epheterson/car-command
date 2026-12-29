@@ -349,7 +349,7 @@ def money_plan(form, was: dict | None, today: date | None = None) -> dict | None
         if not rates and not was and (name or ruled):
             raise BadPlan("Add a price first: a plan needs at least one.")
         if rates:
-            sched_rows = [
+            rules = [
                 {
                     "period": form.get(f"sp{i}"),
                     "days": form.get(f"sd{i}"),
@@ -357,11 +357,13 @@ def money_plan(form, was: dict | None, today: date | None = None) -> dict | None
                     "end": form.get(f"se{i}"),
                     "months": [m for m in range(1, 13) if form.get(f"sm{i}_{m}") == "on"],
                 }
-                for i in shown
-                if form.get(f"sdel{i}") != "on"
+                for i in ruled
             ]
+            rules = _split_midnight(rules)
             # rules on the page, even all of them removed, are the schedule; none on the page keeps the saved one
-            schedule = cost.clean_schedule(_split_midnight(sched_rows)) if shown else cost.plan_rows(was)[1]
+            schedule = cost.clean_schedule(rules) if shown else cost.plan_rows(was)[1]
+            if shown and len(schedule) < len(rules):
+                raise BadPlan("A rule's price, days or hours could not be read.")
             plan = cost.compile_rows(name or (was or {}).get("name") or "Home", rates, schedule, utility=(was or {}).get("utility"))
             return None if plan == was else plan
     if not was:

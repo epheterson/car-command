@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.12" # the version in stack/web/Dockerfile
       - name: Install the pinned dependencies
-        run: pip install -r stack/web/requirements.txt pytest
+        run: pip install -r stack/web/requirements.txt pytest pgserver==0.1.4 # a throwaway Postgres for the database tests
       - name: Tests
         run: cd stack/web && python -m pytest -q
       - name: Templates compile, as the image build checks them

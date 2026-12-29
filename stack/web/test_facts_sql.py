@@ -8,6 +8,7 @@ import pytest
 
 import driveedits
 import facts
+import nosignal
 
 pgserver = pytest.importorskip("pgserver")
 psycopg = pytest.importorskip("psycopg")
@@ -22,6 +23,7 @@ CREATE TABLE drive_ranges (drive_id INTEGER, first_date TIMESTAMPTZ, last_date T
 CREATE TABLE drive_ranges_estimated_full (drive_id INTEGER, first_date TIMESTAMPTZ, last_date TIMESTAMPTZ, range_estimated_full DOUBLE PRECISION);
 CREATE TABLE charging_sessions (id INTEGER PRIMARY KEY, vin VARCHAR, session_start_date TIMESTAMPTZ, session_end_date TIMESTAMPTZ, session_odometer DOUBLE PRECISION);
 CREATE TABLE charging_powers (vin VARCHAR, first_date TIMESTAMPTZ, last_date TIMESTAMPTZ, power DOUBLE PRECISION);
+CREATE TABLE outside_temperatures (vin VARCHAR, first_date TIMESTAMPTZ, last_date TIMESTAMPTZ, outside_temperature DOUBLE PRECISION);
 CREATE TABLE cc_charging_electrics (vin VARCHAR, first_date TIMESTAMPTZ, last_date TIMESTAMPTZ, volts DOUBLE PRECISION, amps DOUBLE PRECISION);
 """
 
@@ -38,6 +40,7 @@ def conn(tmp_path_factory):
             " ADD COLUMN plug_connected_date TIMESTAMPTZ, ADD COLUMN plug_disconnected_date TIMESTAMPTZ"
         )
         c.execute("CREATE TABLE cc_trip_routes (vin VARCHAR, start_date TIMESTAMPTZ)")
+        c.execute(nosignal.DDL)  # the drives whose signal was lost, whose end is worked out
         c.execute(driveedits.DDL)  # the readings left out by hand, which the backfills skip
         c.execute(facts.DDL.split("CREATE TABLE IF NOT EXISTS cc_vehicle_facts")[0])  # cc_trip_facts and its columns
         c.execute(facts.DDL[facts.DDL.index("CREATE TABLE IF NOT EXISTS cc_charge_facts") : facts.DDL.index("CREATE TABLE IF NOT EXISTS cc_charge_extras")])
@@ -235,3 +238,27 @@ def test_a_level_no_battery_has_is_passed_over(conn):
     conn.execute(facts.CHARGE_POINT_SQL, ("V90", 300))
     full = conn.execute("SELECT to_jsonb(f) FROM cc_charge_facts f WHERE session_id = 90").fetchone()[0]
     assert any(type(v) in (int, float) and abs(v - 310) < 0.1 for v in full.values()), {k: v for k, v in full.items() if v is not None}
+
+
+def test_the_miles_after_the_signal_went_cost_what_the_miles_before_did(conn, monkeypatch):
+    """5 mi took 80 to 78 %, then 2.5 mi more with no signal: 77 %, not 78. Never below the next reading (77.5 on the
+    second car), and a drive that ends on its own readings is as read."""
+    monkeypatch.setattr(facts, "backfill", lambda *a: {})  # the other columns
+    lost, on = T0 + timedelta(minutes=10), T0 + timedelta(minutes=13)
+    for n, after in ((1, 76.0), (2, 77.5)):
+        vin, trip = f"LOST{n}", 900 + n
+        conn.execute("INSERT INTO drives (id, vin) VALUES (%s, %s)", (trip, vin))
+        conn.execute("INSERT INTO trips (id, vin, start_date, destination_date, start_odometer, destination_odometer) VALUES (%s, %s, %s, %s, 100, 107.5)", (trip, vin, T0, on))
+        conn.execute("INSERT INTO cc_early_ends (trip_id, vin, old_end, old_odometer, new_end) VALUES (%s, %s, %s, 105, %s)", (trip, vin, lost, on))
+        for at, level in ((T0, 80.0), (lost, 78.0), (T0 + timedelta(hours=14), after)):
+            conn.execute("INSERT INTO drive_levels VALUES (%s, %s, %s, %s)", (trip, at, at, level))
+            conn.execute("INSERT INTO drive_ranges VALUES (%s, %s, %s, %s)", (trip, at, at, level * 3))
+        facts.fill_trip_facts(conn, vin)
+        got = conn.execute("SELECT level_start, level_end, range_end FROM cc_trip_facts WHERE trip_id = %s", (trip,)).fetchone()
+        want = max(77.0, after)
+        assert tuple(got) == pytest.approx((80.0, want, want * 3))
+        assert facts.stale_ends(conn, vin, T0 - timedelta(days=1))[0] == [], "worked out, so not wrong for differing from its readings"
+        conn.execute("UPDATE cc_early_ends SET new_end = %s WHERE trip_id = %s", (lost, trip))
+        conn.execute("DELETE FROM cc_trip_facts WHERE trip_id = %s", (trip,))
+        facts.fill_trip_facts(conn, vin)
+        assert conn.execute("SELECT level_end FROM cc_trip_facts WHERE trip_id = %s", (trip,)).fetchone()[0] == 78.0, "the drive ends elsewhere now: as read"

@@ -69,7 +69,7 @@ document.addEventListener("DOMContentLoaded", function () {
   var map = CCMap.base("map", { zoomSnap: 0.25 });  // a quarter step, so the month's routes fill the map
   fetch("{{ root }}/api/month-routes?month={{ window.ym }}&vin={{ car.vin }}").then(function (r) { return r.json(); }).then(function (routes) {
     var all = [];
-    routes.forEach(function (r) { CCMap.route(map, r.pts, CCMap.palette[r.c], 3); all = all.concat(r.pts); });
+    routes.forEach(function (r) { CCMap.route(map, r.pts, CCMap.palette[r.c], 3, r.off); all = all.concat(r.pts); });
     var pins = {{ (charge_pins or [])|tojson }};
     pins.forEach(function (p) {
       CCMap.charge(map, p)
