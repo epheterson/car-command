@@ -707,6 +707,10 @@ def stored_vehicle(vin: str) -> dict:
         lvl = conn.execute(f"SELECT l.level, l.last_date FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = {DRIVE_OF} ORDER BY l.first_date DESC LIMIT 1", (vin,)).fetchone()
         rng = conn.execute(f"SELECT l.range FROM drive_ranges l WHERE l.drive_id = {DRIVE_OF} ORDER BY l.first_date DESC LIMIT 1", (vin,)).fetchone()
         st = conn.execute("SELECT state::text AS s, last_date FROM states WHERE vin = %s ORDER BY first_date DESC LIMIT 1", (vin,)).fetchone()
+        # a charge under way is a parked car in `states`: asked only of a car parked and heard from just now. Its readings
+        # come several a minute, so a few minutes without one is a charge that ended with nothing said after it.
+        parked_now = st and st["s"] == "PARKED" and st["last_date"] and datetime.now(timezone.utc) - st["last_date"] <= timedelta(minutes=5)
+        charge = conn.execute("SELECT session_end_date AS last FROM charging_sessions WHERE vin = %s ORDER BY session_start_date DESC LIMIT 1", (vin,)).fetchone() if parked_now else None
         cap = conn.execute("SELECT capacity FROM drives WHERE vin = %s ORDER BY id LIMIT 1", (vin,)).fetchone()
         sw = conn.execute("SELECT version FROM cc_software WHERE vin = %s ORDER BY seen_at DESC LIMIT 1", (vin,)).fetchone()
         # the car's own trip meters, from the newest feed row when a feed is on for this car
@@ -726,6 +730,9 @@ def stored_vehicle(vin: str) -> dict:
         )
     updated = max(x for x in (pos["at"] if pos else None, lvl["last_date"] if lvl else None, st["last_date"] if st else None) if x) if (pos or lvl or st) else None
     status = {"DRIVING": "Driving", "PARKED": "Idle", "IGNITION_ON": "Ready", "OFFLINE": "Sleeping"}.get(st["s"] if st else None, "Unknown")
+    # TeslaMate logs a parked position every few minutes of a charge too: only one well after its last reading ends it
+    if charge and charge["last"] and updated - charge["last"] <= timedelta(seconds=90):
+        status = "Charging"
     known = places()
     lat, lon = (pos["latitude"], pos["longitude"]) if pos else (None, None)
     soc = lvl["level"] if lvl else (pos["level"] if pos else None)
@@ -3734,7 +3741,7 @@ ACT_LOOKBACK = timedelta(hours=12)  # no drive or charge the banner reads back f
 def activity_rows(conn, car: dict, kind: str, now: datetime) -> list[dict]:
     """The readings a banner's run is found in, newest first: the TeslaFi feed's rows for a car
     read from the feed, else the positions every live source writes for a drive, else a charge
-    still open in the history. Each is one indexed read of at most the last twelve hours."""
+    still open in the history, or read to within the last few minutes (TeslaMate's). Each is one indexed read of at most the last twelve hours."""
     vin, since = car["vin"], now - ACT_LOOKBACK
     if car.get("source") == "feed":
         rows = conn.execute(
@@ -3748,8 +3755,8 @@ def activity_rows(conn, car: dict, kind: str, now: datetime) -> list[dict]:
         rows = conn.execute("SELECT at, state, odometer, level FROM cc_positions WHERE vin = %s AND at >= %s ORDER BY at DESC LIMIT 900", (vin, since)).fetchall()
         return [activity.position_row(r) for r in rows]
     s = conn.execute(
-        "SELECT session_start_date AS at, start_level AS level FROM charging_sessions WHERE vin = %s AND session_end_date IS NULL AND session_start_date >= %s ORDER BY session_start_date DESC LIMIT 1",
-        (vin, since),
+        "SELECT session_start_date AS at, start_level AS level FROM charging_sessions WHERE vin = %s AND (session_end_date IS NULL OR session_end_date >= %s) AND session_start_date >= %s ORDER BY session_start_date DESC LIMIT 1",
+        (vin, now - activity.FRESH, since),
     ).fetchone()
     # an open session is the run itself: its start, and now as its newest reading
     return [{"at": now, "state": "Charging", "level": car.get("soc")}, {"at": s["at"], "state": "Charging", "level": s["level"]}] if s else []

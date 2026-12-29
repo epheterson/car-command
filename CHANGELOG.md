@@ -7,6 +7,9 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 ### Changed
 - **A TeslaMate drive or charge under way keeps up:** its miles, battery level and energy are read each minute as it goes, not every ten.
 
+### Fixed
+- **A Tesla through TeslaMate says Charging while it charges:** it read as parked, with no charging banner.
+
 ## [0.3.3] - 2026-12-28
 
 ### Highlights

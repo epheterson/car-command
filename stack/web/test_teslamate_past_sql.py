@@ -350,6 +350,32 @@ def test_a_charge_under_way_gains_its_energy_each_minute_where_it_is(poller):
     assert rows(poller, "SELECT state FROM charging_states ORDER BY last_date DESC, first_date DESC LIMIT 1")[0]["state"] == "CHARGING"
 
 
+def test_a_car_charging_says_so_until_it_stops(poller, monkeypatch):
+    import app
+
+    now = datetime.now(timezone.utc)
+    a = now.replace(tzinfo=None) - 22 * M
+    with poller.mate() as tm:
+        c = tm.execute("INSERT INTO charging_processes (car_id, start_date) VALUES (1, %s) RETURNING id", (a,)).fetchone()["id"]
+        for i in range(20):
+            tm.execute("INSERT INTO charges (charging_process_id, date, battery_level, charge_energy_added, charger_power) VALUES (%s, %s, %s, %s, 7)", (c, a + i * M, 50 + i // 4, i * 0.1))
+        parked = "INSERT INTO positions (car_id, date, latitude, longitude, odometer, battery_level) VALUES (1, %s, 39.9, -89.7, 5000, 54)"
+        tm.execute(parked, (a + 19 * M + timedelta(seconds=10),))  # TeslaMate logs one every few minutes of a charge
+    poller.tick()
+    for name, stand_in in (("db", poller.ours), ("geocells", dict), ("geotowns", dict), ("places", list), ("vehicle_energy", dict), ("home_places", list)):
+        monkeypatch.setattr(app, name, stand_in)
+    car = app.stored_vehicle(VIN)
+    assert (car["status"], car["soc"]) == ("Charging", 54)
+    (banner,) = app.activity_banners([car])
+    assert banner["kind"] == "charging"
+    with poller.mate() as tm:
+        tm.execute("UPDATE charging_processes SET end_date = %s WHERE id = %s", (a + 19 * M, c))
+        tm.execute(parked, (a + 22 * M,))
+    poller.tick()
+    car = app.stored_vehicle(VIN)
+    assert car["status"] == "Idle" and app.activity_banners([car]) == []
+
+
 def test_a_drive_under_way_is_not_read_for_a_car_another_source_writes(poller, monkeypatch):
     poller.tick()
     monkeypatch.setattr(teslamate_live.history_writer, "writes", lambda *a: False)
