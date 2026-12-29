@@ -98,6 +98,8 @@ class TeslaMatePoller:
         self.last_pos: dict[str, datetime] = {}
         self.stamps: dict[str, tuple | None] = {}  # vin -> sessions_stamp at the last rebuild
         self.on_history = None  # called with the VIN when its stored drives or charges have changed
+        self.on_progress = None  # called with the VIN when the drive or charge under way has been read further
+        self.readings: dict[str, dict[str, tuple]] = {}  # vin -> the newest reading of a drive and of a charge, a tick ago
         self.past_more = False  # the last tick ran out of time with older history left
         self.past_done: set[str] = set()  # the cars whose older history is all in
         self.past_wait: dict[str, datetime] = {}  # vin -> when to try again after a failure
@@ -108,7 +110,7 @@ class TeslaMatePoller:
     def use(self, db_url: str | None, vins: list[str] | None = None) -> None:
         """A database and the cars to follow, from Settings, while running."""
         if (db_url or "").strip() != self.db_url:  # another database may go back further
-            self.past_done, self.past_wait, self.stamps = set(), {}, {}
+            self.past_done, self.past_wait, self.stamps, self.readings = set(), {}, {}, {}
         self.db_url, self.vins = (db_url or "").strip(), list(vins or [])
         if not self.db_url or (self.task and not self.task.done()):
             return
@@ -144,12 +146,32 @@ class TeslaMatePoller:
 
     def sessions_stamp(self, tm, car_id: int) -> tuple | None:
         """The newest drive to end, and the newest charge to begin and to end: a different answer means there is
-        something to read. Not a drive's start: read then, it would stand as a drive of no miles until the timed rebuild."""
+        something to read. Not a drive's start: read then, it would stand as a drive of no miles."""
         rows = tm.execute(
             "SELECT (SELECT MAX(end_date) FROM drives WHERE car_id = %s) AS drive, c.begun, c.ended FROM (SELECT MAX(id) AS begun, MAX(end_date) AS ended FROM charging_processes WHERE car_id = %s) c",
             (car_id, car_id),
         ).fetchall()
         return tuple(dict(rows[0]).values()) if rows else None
+
+    def moved_on(self, tm, vin: str, car_id: int, p: dict | None) -> bool:
+        """Whether the drive or charge under way has a newer reading than a tick ago. Its readings say so, not a
+        missing end: TeslaMate never closes some of them. A charge's first counts: it comes seconds after the charge
+        opens, and a tick between the two found nothing to read."""
+        now = {}
+        if p and p.get("drive_id"):
+            now["drive"] = (p["drive_id"], p["date"])
+        c = tm.execute("SELECT p.id, (SELECT MAX(date) FROM charges WHERE charging_process_id = p.id) AS at FROM charging_processes p WHERE car_id = %s ORDER BY id DESC LIMIT 1", (car_id,)).fetchone()
+        if c and c["at"]:
+            now["charge"] = (c["id"], c["at"])
+        before, self.readings[vin] = self.readings.get(vin), now
+        if before is None:
+            return False
+        on = before.get("drive")
+        return now.get("charge") != before.get("charge") or bool(on and "drive" in now and now["drive"][0] == on[0] and now["drive"][1] > on[1])
+
+    def is_writer(self, vin: str) -> bool:
+        with self.connect() as conn:
+            return history_writer.writes(conn, vin, "teslamate") is not False
 
     def newest_position(self, tm, car_id: int) -> dict | None:
         r = tm.execute("SELECT date, latitude, longitude, odometer, battery_level, speed, drive_id FROM positions WHERE car_id = %s ORDER BY date DESC LIMIT 1", (car_id,)).fetchone()
@@ -379,7 +401,7 @@ class TeslaMatePoller:
             raise
         with tm_conn as tm:
             for car in self.followed(self.cars(tm)):
-                vin = car["vin"]
+                vin, p = car["vin"], None
                 try:
                     p = self.newest_position(tm, car["id"])
                     if p:
@@ -388,13 +410,14 @@ class TeslaMatePoller:
                 except Exception as err:  # noqa: BLE001
                     LOG.warning("teslamate position for %s: %s", vin, err)
                     self.results[vin] = (self.results.get(vin, (None, None))[0], f"{type(err).__name__}: {str(err)[:120]}")
-                last, stamp = self.last_rebuild.get(vin), None
+                last, stamp, further = self.last_rebuild.get(vin), None, False
                 try:
                     stamp = self.sessions_stamp(tm, car["id"])
+                    further = self.moved_on(tm, vin, car["id"], p) and self.is_writer(vin)
                 except Exception as err:  # noqa: BLE001 - the timed rebuild still comes
                     LOG.warning("teslamate sessions for %s: %s", vin, err)
                 moved = stamp is not None and stamp != self.stamps.get(vin)
-                if last is None or moved or (now - last).total_seconds() >= self.rebuild_every_s:
+                if last is None or moved or further or (now - last).total_seconds() >= self.rebuild_every_s:
                     try:
                         floor, resume = self.floors(vin)
                         tables = self.tables_since(tm, car["id"], self.open_window(vin, window_start(now, floor, resume), floor))
@@ -402,6 +425,8 @@ class TeslaMatePoller:
                         self.stamps[vin] = stamp
                         if counts and moved:
                             self.changed(vin)
+                        elif counts and further and self.on_progress:
+                            self.on_progress(vin)
                         if counts:
                             LOG.info("teslamate rebuild %s: %s trips, %s charges, %s positions", vin, counts.get("trips"), counts.get("charging_sessions"), counts.get("cc_positions"))
                     except Exception as err:  # noqa: BLE001

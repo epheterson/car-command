@@ -4,6 +4,9 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+### Changed
+- **A TeslaMate drive or charge under way keeps up:** its miles, battery level and energy are read each minute as it goes, not every ten.
+
 ## [0.3.3] - 2026-12-28
 
 ### Highlights

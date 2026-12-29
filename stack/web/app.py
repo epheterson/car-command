@@ -1260,6 +1260,15 @@ def history_changed(vin: str) -> None:
             _cache.pop(k, None)
 
 
+def history_progress(vin: str) -> None:
+    """The drive or charge under way was read further: only what shows today is read again, as this comes every
+    minute; what adds up months waits for its end (history_changed)."""
+    month = f"calbat:{vin}:{datetime.now(TZ):%Y-%m}:"
+    for k in list(_cache):
+        if k in ("today", "energy_today", f"live-last-drive:{vin}") or k.startswith(month):
+            _cache.pop(k, None)
+
+
 def place_stays() -> dict[int, dict]:
     """Each place's stays, worked out once and kept ten minutes; adding, renaming or
     removing a place clears it."""
@@ -12283,6 +12292,7 @@ recorder.connector_lost = lambda: bool(_cache.get("connector_seen") and _cache.g
 teslafi = TeslaFiPoller(os.environ.get("TESLAFI_TOKENS", "").split(","), connect=db, tz=TZ)
 teslamate = TeslaMatePoller(os.environ.get("TESLAMATE_DB_URL"), connect=db, tz=TZ)
 teslamate.on_history = history_changed
+teslamate.on_progress = history_progress
 # The cars' own stream: listens only once the stream address is set and a car is started on Connect Tesla.
 TESLA_STREAM_HOST = os.environ.get("TESLA_STREAM_HOST", "").strip()
 tesla_stream_worker = tesla_live.TeslaStream(connect=db, url=(os.environ.get("TESLA_STREAM_ZMQ", "").strip() or None) if TESLA_STREAM_HOST else None, tz=TZ)
