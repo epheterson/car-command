@@ -11,9 +11,10 @@
   // speed keeps the band before it, and a silence (`quiet`, [from, to] in epoch seconds) is
   // dashed, whether the line there is straight or matched to a road
   function painter(pts, steps, quiet) {
+    var first = pts.some(function (p) { return p[3] !== null; }) ? 0 : null;  // no speed at all: the car's own colour
     function silent(t) { return quiet.some(function (q) { return t > q[0] && t < q[1]; }); }
     return function (map, ll, colour, weight) {
-      var w = weight || 4, runs = [], dashes = [], solid = [[]], cur = null, last = 0, gap = null;
+      var w = weight || 4, runs = [], dashes = [], solid = [[]], cur = null, last = first, gap = null;
       pts.forEach(function (p, i) {
         var b = band(p[3], steps);
         if (b === null) b = last;
@@ -27,7 +28,7 @@
         cur.ll.push(ll[i]);
       });
       var layers = [L.polyline(solid, { color: CCMap.dark() ? "#141319" : "#FFFFFF", weight: w + 3, opacity: 0.9, interactive: false })];
-      runs.forEach(function (r) { if (r.ll.length >= 2) layers.push(L.polyline(r.ll, { color: tone(r.b), weight: w, opacity: 1, interactive: false, lineCap: "round" })); });
+      runs.forEach(function (r) { if (r.ll.length >= 2) layers.push(L.polyline(r.ll, { color: r.b === null ? colour : tone(r.b), weight: w, opacity: 1, interactive: false, lineCap: "round" })); });
       dashes.forEach(function (d) { layers.push(L.polyline(d, { color: colour, weight: 3, dashArray: "6 8", interactive: false })); });
       return L.layerGroup(layers).addTo(map);
     };
@@ -49,7 +50,7 @@
   // o: {el, pts, quiet, steps, colour, box (the chart box), legend, play, readings, toggle, from, to (place names)}
   function drive(o) {
     var pts = o.pts || [], box = o.box, ll = pts.map(function (p) { return [p[0], p[1]]; });
-    var maps = CCMap.trio(o.el, { route: ll, start: o.start, end: o.end, lost: o.lost, colour: o.colour, zoom: 16, line: pts.some(function (p) { return p[3] !== null; }) ? painter(pts, o.steps, o.quiet || []) : null });
+    var maps = CCMap.trio(o.el, { route: ll, start: o.start, end: o.end, lost: o.lost, colour: o.colour, zoom: 16, line: painter(pts, o.steps, o.quiet || []) });
     // the two ends named on the route, as text (a place name is what someone typed, never markup)
     var a0 = o.start || ll[0], b0 = o.end || ll[ll.length - 1];
     [[a0, o.from, "left"], [b0, o.to, "right"]].forEach(function (e) {
