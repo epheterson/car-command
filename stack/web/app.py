@@ -12504,10 +12504,16 @@ def apply_sources() -> dict:
     try:
         with db() as conn:
             rows = sources.load(conn, VAULT)
-            left = set() if any(r["kind"] == "teslamate" for r in rows) else sources.left_unfollowed(conn)
     except Exception as err:  # noqa: BLE001 - no table yet, or no database: .env as before
         LOG.warning("sources: %s; using .env", err)
-        rows, left = [], set()
+        rows = []
+    left = set()
+    if not any(r["kind"] == "teslamate" for r in rows):
+        try:
+            with db() as conn:
+                left = sources.left_unfollowed(conn)
+        except Exception as err:  # noqa: BLE001 - the sources stand without it
+            LOG.warning("a removed TeslaMate's unticked cars: %s", err)
     eff = sources.effective(rows, os.environ)
     # a removed TeslaMate's unticked cars stay hidden, unless .env's now follows every car
     unfollowed = sources.unfollowed(rows) or (set() if eff["teslamate"]["url"] else left)

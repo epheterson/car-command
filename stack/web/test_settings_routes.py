@@ -241,6 +241,19 @@ def test_removing_teslamate_keeps_its_unticked_cars_hidden_until_it_is_added_aga
     assert not store.rows and bare.UNFOLLOWED == set(), "and nothing was unticked this time"
 
 
+def test_the_sources_stand_when_a_removed_teslamates_cars_cannot_be_read(bare, client, kept, monkeypatch):  # noqa: F811
+    _, told = kept
+    client.post("/settings/sources", data=form(bare, {"kind": "teslafi", "token": "good-token-9876"}))
+    told.clear()
+
+    def broken(conn):
+        raise RuntimeError("no cc_state")
+
+    monkeypatch.setattr(sources_mod, "left_unfollowed", broken)
+    bare.apply_sources()
+    assert told["teslafi"] == [f"{ALPHA}:good-token-9876"]
+
+
 def test_the_test_button_records_what_it_found(bare, client, kept):  # noqa: F811
     store, _ = kept
     with bare.db() as conn:
