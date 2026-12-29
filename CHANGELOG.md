@@ -4,6 +4,9 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+### Fixed
+- **Cars unticked under Follow stay hidden after TeslaMate is removed:** they came back on the pages, since the choice went with the source. Add TeslaMate again and every car is followed, as before.
+
 ## [0.3.3] - 2026-12-28
 
 ### Highlights

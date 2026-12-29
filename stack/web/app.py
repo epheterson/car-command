@@ -430,7 +430,7 @@ def all_vehicles() -> list[dict]:
     return sorted(out, key=lambda v: (nowpage.car_sort_key(v["source_name"]), v["vin"]))
 
 
-UNFOLLOWED: set[str] = set()  # the cars a TeslaMate source lists and does not follow, set by apply_sources
+UNFOLLOWED: set[str] = set()  # the cars a TeslaMate source lists (or listed, once removed) and does not follow, set by apply_sources
 
 
 def hidden_cars() -> set[str]:
@@ -9285,6 +9285,8 @@ def source_remove(request: Request, source_id: int, form: FormData = Depends(pos
             asked = form.get("uninstall") == "on" or bool((row["config"] or {}).get("state") == "remove" and (row["config"] or {}).get("uninstall"))
             sources.retire(conn, source_id, row["config"] or {}, asked)
         else:
+            if row["kind"] == "teslamate":
+                sources.leave_unfollowed(conn, row)
             sources.remove(conn, source_id)
         sources.bump(conn)  # the connector looks again: a removed Lucid source hands it back to the token file
         conn.commit()
@@ -12502,11 +12504,13 @@ def apply_sources() -> dict:
     try:
         with db() as conn:
             rows = sources.load(conn, VAULT)
+            left = set() if any(r["kind"] == "teslamate" for r in rows) else sources.left_unfollowed(conn)
     except Exception as err:  # noqa: BLE001 - no table yet, or no database: .env as before
         LOG.warning("sources: %s; using .env", err)
-        rows = []
+        rows, left = [], set()
     eff = sources.effective(rows, os.environ)
-    unfollowed = sources.unfollowed(rows)
+    # a removed TeslaMate's unticked cars stay hidden, unless .env's now follows every car
+    unfollowed = sources.unfollowed(rows) or (set() if eff["teslamate"]["url"] else left)
     if unfollowed != UNFOLLOWED:
         UNFOLLOWED.clear()
         UNFOLLOWED.update(unfollowed)

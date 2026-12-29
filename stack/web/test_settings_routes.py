@@ -218,6 +218,29 @@ def test_teslamate_cars_can_be_unfollowed_and_followed_again_and_show_how_they_a
     assert "Working" in row[:600], "the TeslaMate row shows how its cars are doing"
 
 
+def test_removing_teslamate_keeps_its_unticked_cars_hidden_until_it_is_added_again(bare, client, kept, monkeypatch):  # noqa: F811
+    store, _ = kept
+    monkeypatch.setattr(bare, "UNFOLLOWED", set())
+    monkeypatch.setattr(bare, "_teslamate_connect", lambda url: _TM())
+    add = lambda: client.post("/settings/sources", data=form(bare, {"kind": "teslamate", "url": "postgresql://tm:pw@tm.lan:5432/teslamate"}))  # noqa: E731
+    remove = lambda: client.post(f"/settings/sources/{store.rows[0]['id']}/remove", data=form(bare, {}))  # noqa: E731
+    add()
+    client.post(f"/settings/sources/{store.rows[0]['id']}/cars", data=form(bare, {f"vin_{ALPHA}": "on"}))
+    assert bare.UNFOLLOWED == {BRAVO}
+    assert remove().status_code == 303 and not store.rows and bare.UNFOLLOWED == {BRAVO}
+    bare.UNFOLLOWED.clear()
+    bare.apply_sources()  # as at a restart
+    assert bare.UNFOLLOWED == {BRAVO}
+    monkeypatch.setenv("TESLAMATE_DB_URL", "postgresql://tm:pw@tm.lan:5432/teslamate")
+    bare.apply_sources()
+    assert bare.UNFOLLOWED == set(), ".env's follows every car"
+    monkeypatch.delenv("TESLAMATE_DB_URL")
+    add()
+    assert bare.UNFOLLOWED == set(), "added again, it follows every car"
+    remove()
+    assert not store.rows and bare.UNFOLLOWED == set(), "and nothing was unticked this time"
+
+
 def test_the_test_button_records_what_it_found(bare, client, kept):  # noqa: F811
     store, _ = kept
     with bare.db() as conn:
