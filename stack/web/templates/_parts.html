@@ -53,7 +53,7 @@
   {{ gauge(soc, c.get('charge_target')) }}
   <span class="pills">{% if t.drives %}{{ pill(t.drives ~ (' drive' if t.drives == 1 else ' drives') ~ ' · ' ~ (t.miles|dist) ~ ' ' ~ u.dist, 'drv') }}{% endif %}{% if sw[1] == 'driving' %}{{ pill('driving now', 'drv') }}{% endif %}{% if t.kwh and t.kwh >= 1 %}{{ pill('charged ' ~ (t.kwh|num) ~ ' kWh', 'chg') }}{% endif %}{% if sw[1] == 'charging' %}{{ pill('charging now', 'chg') }}{% endif %}</span>
   {% if c.get('ribbon') %}{{ strip(c.ribbon, ticks) }}{% endif %}
-  {% if c.get('last_drive') %}<span class="cc-last"><span class="row-t">{{ c.last_drive.start_date|when }}</span><span class="cc-last-m">{% if c.last_drive.get('no_signal') %}Offline{% else %}{{ c.last_drive.from|short_place|places }} → {{ c.last_drive.to|short_place|places }}{% endif %}</span><b>{{ c.last_drive.miles|dist(1) }} {{ u.dist }}</b></span>{% endif %}
+  {% if c.get('last_drive') %}<span class="cc-last"><span class="row-t">{{ c.last_drive.start_date|when }}</span><span class="cc-last-m">{% if c.last_drive.get('no_signal') %}Offline{% for s in c.last_drive.get('stops') or [] %}{{ ' · ' if loop.first else ', ' }}{{ s.name|places }}{% endfor %}{% else %}{{ c.last_drive.from|short_place|places }} → {{ c.last_drive.to|short_place|places }}{% endif %}</span><b>{{ c.last_drive.miles|dist(1) }} {{ u.dist }}</b></span>{% endif %}
 </a>
 {%- endmacro %}
 

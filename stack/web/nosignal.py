@@ -168,8 +168,8 @@ def _early_end(fixes: list[dict], times: list[datetime], a: dict, b: dict | None
     far = next((f for f in fixes[k:] if f.get("odo") is not None), None)
     if b is not None and (far is None or far["at"] >= b["start"]):
         seen = [f for f in fixes[k:] if b["start"] <= f["at"] <= b["start"] + timedelta(minutes=2)]
-        if not seen or any((f.get("speed") or 0) > 0 for f in seen):
-            return None  # heard again already driving
+        if not seen or not all(_parked(f) for f in seen):
+            return None  # heard again already driving, or on and standing, which may be a light
         far = {"at": b["start"], "odo": b["odo0"], "lat": b["lat0"], "lon": b["lon0"]}
     if far is None or far["odo"] is None or far.get("lat") is None or not _parked(far):
         return None
@@ -218,8 +218,9 @@ def plan(trips: list[dict], fixes: list[dict], capacity: float | None = None, si
         if a["end"] is None or a["odo1"] is None or (begun_after is not None and a["end"] < begun_after):
             continue
         ended = _early_end(fixes, times, a, b, list(charges))
-        if ended is not None and (since is None or ended["heard"] >= since):
-            out.append(ended)
+        if ended is not None:
+            if since is None or ended["heard"] >= since:
+                out.append(ended)
             ts[i] = dict(a, end=ended["end"], odo1=ended["destination_odometer"], lat1=ended["end_lat"], lon1=ended["end_lon"])
     for a, b in zip(ts, ts[1:]):
         if a["end"] is None or b["end"] is None or a["odo1"] is None or b["odo0"] is None or b["start"] <= a["end"]:

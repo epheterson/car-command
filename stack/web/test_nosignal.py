@@ -244,3 +244,18 @@ def test_a_stretch_begun_again_at_another_moment_keeps_what_was_said_of_it():
     g = {"start": T0, "end": T0 + 90 * M}
     assert nosignal.heir(g, {1: T0 - 50 * M, 2: T0 + 20 * M}) == 2, "the nearest"
     assert nosignal.heir(g, {1: T0 - 50 * M}) == 1 and nosignal.heir(g, {3: T0 + 90 * M, 4: T0 - 61 * M}) is None
+
+
+def test_a_lost_end_heard_before_the_cutoff_still_ends_the_drive_there():
+    """Planned again later, its miles are not a stretch of their own as well."""
+    trips = [trip(1, 0, 60, 100.0, 130.0), trip(2, 300, 320, 133.0, 140.0)]
+    fixes = [dict(fix(60, 130.0), speed=45.0), dict(fix(90, 133.0), speed=0.0, state="Idle"), dict(fix(300, 133.0), speed=0.0, state="Idle")]
+    assert [g.get("early_end") for g in nosignal.plan(trips, fixes)] == [1]
+    assert nosignal.plan(trips, fixes, since=T0 + 120 * M) == []
+
+
+def test_a_car_heard_again_on_and_standing_has_not_parked():
+    trips = [trip(1, 0, 60, 100.0, 130.0), trip(2, 90, 120, 133.0, 140.0)]
+    heard = lambda state: [dict(fix(60, 130.0), speed=45.0), dict(fix(90, 133.0), speed=0.0, state=state)]  # noqa: E731
+    assert [g.get("early_end") for g in nosignal.plan(trips, heard("Idle"))] == [1]
+    assert [g.get("early_end") for g in nosignal.plan(trips, heard("Ready"))] == [None]

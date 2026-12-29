@@ -172,7 +172,7 @@ LOST_END = "LEFT JOIN cc_early_ends ee ON ee.trip_id = t.id AND ee.new_end = t.d
 
 def _at_end(was: str, now: str, after: str) -> str:
     ran = "(t.destination_odometer - t.start_odometer) / (ee.old_odometer - t.start_odometer)"
-    return f"CASE WHEN ee.trip_id IS NULL OR {was} < {now} THEN {now} ELSE GREATEST({was} - ({was} - {now}) * {ran}, CASE WHEN {after} <= {now} THEN {after} END) END"
+    return f"CASE WHEN ee.trip_id IS NULL OR ({was} >= {now}) IS NOT TRUE THEN {now} ELSE GREATEST({was} - ({was} - {now}) * {ran}, CASE WHEN {after} <= {now} THEN {after} END) END"
 
 
 def fill_trip_facts(conn, vin: str) -> int:
@@ -1288,7 +1288,7 @@ def drop_orphans(conn) -> None:
 # (history.moved_ends), a drive first written mid-drive kept its levels from that moment.
 STALE_TRIPS_SQL = """
         WITH page AS (SELECT t.id FROM trips t WHERE t.vin = %s AND t.start_date >= %s AND t.id > %s AND t.destination_date IS NOT NULL
-                        AND NOT EXISTS (SELECT 1 FROM cc_early_ends ee WHERE ee.trip_id = t.id AND ee.new_end = t.destination_date) ORDER BY t.id LIMIT %s)  -- a lost end's are worked out, not read
+                        AND NOT EXISTS (SELECT 1 FROM cc_early_ends ee WHERE ee.trip_id = t.id AND ee.new_end = t.destination_date AND ee.old_odometer > t.start_odometer) ORDER BY t.id LIMIT %s)  -- a lost end's are worked out, not read
         SELECT t.id, t.start_date, t.destination_odometer - t.start_odometer AS miles,
                f.level_start, f.level_end, f.range_start, f.range_end,
                ls.level AS now_level_start, le.level AS now_level_end, rs.range AS now_range_start, re.range AS now_range_end

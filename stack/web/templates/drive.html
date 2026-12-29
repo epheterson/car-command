@@ -187,7 +187,7 @@
   // the maps start once their deferred scripts have run; they never wait for the brand's arrival
   document.addEventListener("DOMContentLoaded", function () { CCTrack.drive({
     el: "drv-maps",
-    pts: {{ timed|tojson }},
+    pts: {{ timed|tojson }}, quiet: {{ (quiet or [])|tojson }},
     {# the line's own ends when there is one: it runs from where the car was parked to where it parked again #}
     start: {{ 'null' if timed|length >= 2 else '[' ~ pos.start_position_latitude ~ ', ' ~ pos.start_position_longitude ~ ']' }},
     lost: {{ '[' ~ trip.lost_lat ~ ', ' ~ trip.lost_lon ~ ']' if trip.get('lost_miles') and trip.lost_lat is not none else 'null' }},

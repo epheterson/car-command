@@ -77,3 +77,10 @@ def test_a_time_that_comes_twice_is_the_one_inside_the_stretch():
         assert gapstops.moment(text, lo, lo + timedelta(minutes=30), TZ).astimezone(timezone.utc) == lo + timedelta(minutes=15)
     first = gapstops.moment("01:30", lo - timedelta(hours=1), lo + timedelta(minutes=30), TZ)
     assert first.astimezone(timezone.utc) == lo - timedelta(minutes=45), "both inside: the first"
+
+
+def test_a_time_the_clocks_skipped_is_not_one():
+    start = datetime(2026, 3, 8, 7, 0, tzinfo=timezone.utc)  # 1:00 AM; 2:00 becomes 3:00
+    for text in ("02:30", "2026-03-08T02:30"):
+        assert gapstops.moment(text, start, start + timedelta(hours=4), TZ) is None
+    assert gapstops.moment("03:30", start, start + timedelta(hours=4), TZ).astimezone(timezone.utc) == start + timedelta(minutes=90)

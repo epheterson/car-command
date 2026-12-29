@@ -157,3 +157,15 @@ def test_a_charger_the_map_learns_of_later_prices_the_charge(conn):
     assert chargers.catch_up(conn, lambda lat, lon: [STATION]) == 2
     fill(conn)
     assert cost(conn, 2)[:2] == (pytest.approx(10.0), "charger") and cost(conn, 1)[1] == "hand"
+
+
+def test_a_later_charge_already_named_is_priced_by_an_earlier_one_named_since(conn):
+    add(conn, 1, 0, kwh=40.0)
+    fill(conn, find=lambda lat, lon: [])
+    chargers.pay(conn, session(conn, 1), 20.0, None)
+    add(conn, 2, 3, kwh=20.0)
+    fill(conn, find=lambda lat, lon: [STATION])
+    assert cost(conn, 2)[1] == "none", "the first charge has no charger yet"
+    assert chargers.catch_up(conn, lambda lat, lon: [STATION]) == 1
+    fill(conn)
+    assert cost(conn, 2)[:2] == (pytest.approx(10.0), "charger")

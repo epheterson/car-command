@@ -468,10 +468,12 @@ def drives_of(states, fx, t, charges=()):
 
 def test_a_silence_its_miles_account_for_is_one_drive():
     """2026-12-28: 34 minutes and 20.6 miles with no signal, moving either side, came out as drive, Offline, drive."""
-    drives = drives_of(*quiet(34, 22.0))
-    assert len(drives) == 1 and round(drives[0]["miles"], 1) == 59.5 and drives[0]["unlogged"] is None
+    drives = drives_of(*quiet(34, 20.6))
+    assert len(drives) == 1 and round(drives[0]["miles"], 1) == 58.1 and drives[0]["unlogged"] is None
     assert len(drives_of(*quiet(34, 18.0))) == 2, "ten minutes nothing explains: it may have stopped"
     assert len(drives_of(*quiet(75, 56.0))) == 2, "over an hour the pace either side says little"
+    assert len(drives_of(*quiet(34, 30.0))) == 1, "a faster road between two slower ones"
+    assert len(drives_of(*quiet(34, 100.0))) == 2, "176 mph is a bad reading"
 
 
 def test_a_silence_with_a_charge_in_it_or_a_standing_end_is_not_one_drive():

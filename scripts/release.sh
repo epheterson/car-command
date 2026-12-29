@@ -134,7 +134,7 @@ wait_mergeable() {
     # call, so its stderr is kept aside and shown only when a call fails.
     local pr=$1 left=180 state open told=0 unread=0
     while [ $left -gt 0 ]; do
-        state=$(gh pr view "$pr" -R "$REPO" --json mergeStateStatus,statusCheckRollup -q 'if any(.statusCheckRollup[]; .conclusion == "FAILURE" or .conclusion == "CANCELLED" or .conclusion == "TIMED_OUT" or .state == "FAILURE" or .state == "ERROR") then "FAILED" else .mergeStateStatus end' 2>"$WORK/gh.err") || {
+        state=$(gh pr view "$pr" -R "$REPO" --json mergeStateStatus,statusCheckRollup -q 'if any(.statusCheckRollup[]; .conclusion == "FAILURE" or .conclusion == "CANCELLED" or .conclusion == "TIMED_OUT" or .conclusion == "ACTION_REQUIRED" or .conclusion == "STARTUP_FAILURE" or .conclusion == "STALE" or .state == "FAILURE" or .state == "ERROR") then "FAILED" else .mergeStateStatus end' 2>"$WORK/gh.err") || {
             cat "$WORK/gh.err" >&2; state=UNREAD; unread=$((unread + 1))
             [ $unread -lt 5 ] || die "GitHub could not be read five times in a row: https://github.com/$REPO/pull/$pr"
         }

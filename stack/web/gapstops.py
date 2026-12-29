@@ -23,7 +23,10 @@ def moment(text: str, start: datetime, end: datetime, tz) -> datetime | None:
         return None
     for d in days:
         for at in [d] if d.tzinfo else [d.replace(tzinfo=tz, fold=f) for f in (0, 1)]:
-            if start - timedelta(minutes=1) <= at.astimezone(timezone.utc) <= end:
+            utc = at.astimezone(timezone.utc)
+            if not d.tzinfo and utc.astimezone(tz).replace(tzinfo=None) != d:
+                continue  # skipped when the clocks went forward
+            if start - timedelta(minutes=1) <= utc <= end:
                 return at
     return None
 

@@ -101,7 +101,7 @@ def catch_up(conn, find) -> int:
            FROM charging_sessions c JOIN cc_charge_facts f ON f.session_id = c.id
            LEFT JOIN cc_charge_extras x ON x.vin = c.vin AND x.start_date = c.session_start_date
            LEFT JOIN cc_chargers p ON p.vin = c.vin AND p.start_date = c.session_start_date
-           WHERE c.charging_type::text = 'DC' AND NOT f.at_home AND c.session_position_latitude IS NOT NULL AND COALESCE(p.name, '') = ''
+           WHERE c.charging_type::text = 'DC' AND NOT f.at_home AND c.session_position_latitude IS NOT NULL AND c.session_position_longitude IS NOT NULL AND COALESCE(p.name, '') = ''
            ORDER BY c.session_start_date DESC""").fetchall()
     conn.commit()
     named, missed, left = [], 0, deque(rows)
@@ -116,8 +116,15 @@ def catch_up(conn, find) -> int:
         if learn(conn, s["vin"], [s], lambda _lat, _lon, found=found: found):
             named.append(s["id"])
         conn.commit()
-    # priced before their chargers were known: worked out again, now the earlier ones have theirs too
-    conn.execute("UPDATE cc_charge_facts SET cost = NULL, plan = NULL, cost_source = NULL WHERE session_id = ANY(%s) AND cost_source IN ('dc', 'none')", (named,))
+    # priced before their chargers were known: worked out again, and so is every later charge at one of them
+    conn.execute(
+        """UPDATE cc_charge_facts f SET cost = NULL, plan = NULL, cost_source = NULL
+           FROM charging_sessions c JOIN cc_chargers p ON p.vin = c.vin AND p.start_date = c.session_start_date
+           WHERE c.id = f.session_id AND f.cost_source IN ('dc', 'none', 'charger') AND p.name <> '' AND EXISTS (
+               SELECT 1 FROM charging_sessions n JOIN cc_chargers q ON q.vin = n.vin AND q.start_date = n.session_start_date
+               WHERE n.id = ANY(%s) AND q.vin = p.vin AND q.name = p.name AND q.start_date <= p.start_date)""",
+        (named,),
+    )
     conn.commit()
     return len(named)
 

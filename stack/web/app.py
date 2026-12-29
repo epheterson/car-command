@@ -2157,14 +2157,14 @@ def car_on_rows(vin: str | None, since: datetime, until: datetime) -> list[tuple
 
 
 def offline_spans(vin: str, since: datetime, until: datetime) -> list[tuple[datetime, datetime]]:
-    """When the car was out of reach: each Offline stretch, the time after a drive whose end was
-    lost until its state is next logged, and, up to now, since it was last heard from."""
+    """When the car was out of reach: each Offline stretch, from the last reading of a drive whose
+    end was lost until its state is next logged, and, up to now, since it was last heard from."""
     with db() as conn:
         rows = conn.execute(
             """SELECT t.start_date AS a, t.destination_date AS b FROM cc_gap_drives g JOIN trips t ON t.id = g.trip_id
                WHERE g.vin = %(vin)s AND t.destination_date > %(a)s AND t.start_date < %(b)s
-               UNION ALL SELECT e.new_end, COALESCE((SELECT MIN(s.first_date) FROM states s WHERE s.vin = e.vin AND s.first_date > e.new_end), now())
-               FROM cc_early_ends e WHERE e.vin = %(vin)s AND e.new_end < %(b)s""",
+               UNION ALL SELECT e.old_end, COALESCE((SELECT MIN(s.first_date) FROM states s WHERE s.vin = e.vin AND s.first_date > e.new_end), now())
+               FROM cc_early_ends e WHERE e.vin = %(vin)s AND e.old_end < %(b)s""",
             {"vin": vin, "a": since, "b": until},
         ).fetchall()
     spans = [(r["a"], r["b"]) for r in rows if r["b"] > since]
@@ -5138,9 +5138,11 @@ def drive_detail(request: Request, trip_id: int):
         readings = anchored([[r["latitude"], r["longitude"]] for r in track], *parked_ends(conn, car["vin"], trip["start_date"], end))
         matched = routematch.matched_line(conn, car["vin"], trip["start_date"], trip["destination_date"], "full")
     route = routematch.choose(readings, matched)
-    # the miles it drove on through with no signal: a hole in the readings, dashed on the map when no road is matched to it
-    quiet = [(a, b) for a, b in zip(track, track[1:]) if b["at"] - a["at"] >= driverebuild.GAP and a["odometer"] is not None and b["odometer"] is not None]
-    quiet_miles = sum(b["odometer"] - a["odometer"] for a, b in quiet)
+    # its silences, dashed on the map, and the miles of those it drove on through
+    fx = [dict(r, odo=r["odometer"]) for r in track]
+    holes = [k for k in range(1, len(fx)) if fx[k]["at"] - fx[k - 1]["at"] >= driverebuild.GAP]
+    quiet = [[fx[k - 1]["at"].timestamp(), fx[k]["at"].timestamp()] for k in holes]
+    quiet_miles = sum(fx[k]["odo"] - fx[k - 1]["odo"] for k in holes if driverebuild.drove_on(fx, k))
     track, stats["ground"] = terrain_mod.ground_track(track, TERRAIN)
     elev, stats["climb_ft"], stats["descent_ft"] = elevation_profile(track)
     if stats["ground"] and trip.get("ground_climb_m") is not None:
@@ -5248,6 +5250,7 @@ def drive_detail(request: Request, trip_id: int):
         chart=chart,
         route=route,
         matched=route is matched,
+        quiet=quiet,
         quiet_miles=quiet_miles if quiet_miles >= nosignal.MIN_MILES and not trip["no_signal"] else None,
         readings=[[r["latitude"], r["longitude"]] for r in track] if route is matched else [],
         navigated=tesla_nav.clean_name(navigated["dest_name"]) if navigated else None,

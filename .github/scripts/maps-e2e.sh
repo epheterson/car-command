@@ -7,7 +7,8 @@
 set -euo pipefail
 docker run -d --name maps -p 8090:8090 -v maps-e2e:/data cc-maps:ci
 for i in $(seq 1 30); do curl -sf localhost:8090/status >/dev/null && break; sleep 2; done
-curl -sf -X POST localhost:8090/regions/ensure -H 'Content-Type: application/json' -d '{"lat":43.7384,"lon":7.4246,"reason":"ci"}' | tee /tmp/ensure.json
+# it reads Geofabrik's index first, which stalls at times
+curl -sf --retry 3 --retry-all-errors --retry-delay 10 -X POST localhost:8090/regions/ensure -H 'Content-Type: application/json' -d '{"lat":43.7384,"lon":7.4246,"reason":"ci"}' | tee /tmp/ensure.json
 echo
 
 # What the add-on knows when this gives up: its status, its own log, and the build's.

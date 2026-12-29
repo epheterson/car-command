@@ -184,6 +184,8 @@ def drove_on(fx: list[dict], k: int, charges: list[tuple[datetime, datetime]] = 
         return False
     if any(c0 < b["at"] and c1 > a["at"] for c0, c1 in charges):
         return False
+    if (b["odo"] - a["odo"]) / (gone.total_seconds() / 3600) > nosignal.MAX_MPH:
+        return False  # a bad odometer reading, not miles driven
     before, after = [], []
     for f in reversed(fx[:k]):
         if a["at"] - f["at"] > PACE:

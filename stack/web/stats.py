@@ -441,6 +441,7 @@ def charging_summary(charges: list[dict]) -> dict:
         "priced": priced,
         "estimate_cost": estimate,
         "estimate_areas": sorted(areas),
+        "estimate_chargers": any(c.get("cost_source") == "charger" and c.get("cost") is not None for c in charges),
         "tou": tou_split(charges),
     }
 
