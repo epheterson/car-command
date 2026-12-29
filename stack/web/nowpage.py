@@ -170,11 +170,12 @@ def strip_ticks(start: datetime, end: datetime, tz, days: bool = False) -> list[
     return out
 
 
-def day_path(drives: list[dict], points: dict, day_start: datetime) -> list[list]:
+def day_path(drives: list[dict], points: dict, day_start: datetime) -> list[dict]:
     """The car's drives since `day_start`, oldest first, each as the [lat, lon] line already
-    drawn for its thumbnail: the day's path on the Now map, from rows the page reads anyway."""
+    drawn for its thumbnail ({"pts", "off"}, off for an Offline stretch): the day's path on the
+    Now map, from rows the page reads anyway."""
     today = sorted((d for d in drives if d["start_date"] >= day_start and points.get(d["id"])), key=lambda d: d["start_date"])
-    return [points[d["id"]] for d in today]
+    return [{"pts": points[d["id"]], "off": bool(d.get("no_signal"))} for d in today]
 
 
 def car_sort_key(name: str) -> str:
@@ -197,7 +198,7 @@ def strip_marks(segments: list[dict], drives: list[dict], charges: list[dict]) -
 
     out = []
     for s in segments:
-        if s["label"] == "driving" and (d := best(s, drives, "start_date", "destination_date")):
+        if s["label"] in ("driving", "offline") and (d := best(s, drives, "start_date", "destination_date")):
             out.append({"drive": d})
         elif s["label"] == "charging" and (c := best(s, charges, "session_start_date", "session_end_date")):
             out.append({"charge": c})

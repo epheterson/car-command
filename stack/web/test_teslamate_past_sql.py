@@ -196,6 +196,7 @@ def test_nothing_is_read_before_the_live_window_is_in_nor_for_a_car_another_sour
     live(poller)
     with poller.ours() as c:
         c.execute("INSERT INTO cc_state VALUES (%s, 'teslafi')", (f"history_writer:{VIN}",))
+    poller.tables_between = lambda *a: pytest.fail("read a month it could not write")
     with poller.mate() as tm:
         assert poller.past_step(tm, CAR, NOW) is False
     assert [r["id"] for r in rows(poller, "SELECT id FROM cc_imports")] == [import_id(VIN)]

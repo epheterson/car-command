@@ -15,7 +15,7 @@ import math
 import clockfmt
 from datetime import datetime, timedelta, timezone
 
-_LANE = {"sleeping": "asleep", "idle": "parked", "caron": "caron", "driving": "driving", "charging": "charging"}
+_LANE = {"sleeping": "asleep", "idle": "parked", "caron": "caron", "driving": "driving", "charging": "charging", "offline": "offline"}
 
 
 def thin(series, t0: datetime, t1: datetime, n: int = 400) -> list[list[float]]:
@@ -56,7 +56,7 @@ def lane(segments: list[dict]) -> list[list]:
 # Each extra line has its own colour, named by what it is so Range is the same teal on every
 # page (style.css, --ov-*); anything else takes one of four spare tones in turn.
 TONES = ("level", "range", "temp", "speed", "elevation", "power", "volts", "amps")
-BAND_KINDS = ("driving", "charging", "asleep", "parked", "sentry", "climate", "note")
+BAND_KINDS = ("driving", "charging", "offline", "asleep", "parked", "sentry", "climate", "note")
 
 
 def _x(v) -> float | None:
@@ -313,22 +313,51 @@ def drive_chart(t0, t1, levels, speeds, elevations, powers, ranges, outside, eve
     return out
 
 
+MOST_DOTS = 200  # past this a dot a reading is a thick line
+
+
+def readings(runs, t0: datetime, t1: datetime) -> tuple[list[tuple[datetime, float]], list[float]]:
+    """A charge's (first, last, value) runs as a line through what the car said, and when it said it (for the dots).
+
+    Each value counts from when it was first said; the line runs straight to the next. One that stood far longer than
+    this charge's values usually do (a pause, an hour at one power) is held until the next, not sloped across."""
+    got = [(max(a, t0), a, float(v)) for a, b, v in runs if v is not None and b >= t0 and a <= t1]
+    gaps = sorted((q[0] - p[0]).total_seconds() for p, q in zip(got, got[1:]))
+    long = max(600.0, 3 * gaps[len(gaps) // 2] if len(gaps) > 2 else 0.0)  # one or two say nothing of what is usual
+    pts = []
+    for i, (at, _said, v) in enumerate(got):
+        pts.append((at, v))
+        if i + 1 == len(got):
+            if at < t1:
+                pts.append((t1, v))
+        elif (got[i + 1][0] - at).total_seconds() > long:
+            pts.append((got[i + 1][0] - timedelta(seconds=1), v))
+    return pts, [said.timestamp() for _at, said, _v in got if said >= t0]
+
+
 def charge_chart(t0, t1, powers, levels, ranges, volts, amps, event, units, tz, outside=(), rate=(), on=None) -> dict:
     """A charge's chart: power leads; battery, rated range, the range it was adding an hour
     (`rate`, miles an hour), volts, amps and the outside temperature are offered as extra
-    lines, `on` the ones shown at first."""
+    lines, `on` the ones shown at first. Every series is (first, last, value) runs."""
     lb = units.labels
-    # a charge's readings come as runs, a value held from one reading to the next, so an hour at
-    # 11 kW is two points an hour apart: that is no gap, and the line must not break there
+    # its readings can be an hour apart: that is no gap, and the line must not break there
     held = (t1 - t0).total_seconds() + 1
-    power = _line("power", "Power", " kW", powers, t0, t1, nice, "line", held)
+
+    def line(key, label, unit, runs, scale, shown=float):
+        pts, said = readings(runs, t0, t1)
+        out = _line(key, label, unit, [(t, shown(v)) for t, v in pts], t0, t1, scale, "line", held)
+        if out and len(said) <= MOST_DOTS:
+            out["said"] = said
+        return out
+
+    power = line("power", "Power", " kW", powers, nice)
     rest = [
-        _line("level", "Battery", "%", levels, t0, t1, level_scale),  # the session's own window, so 65→80% is a climb, not a flat line
-        _line("range", "Range", " " + lb["dist"], [(t, units.distance(v)) for t, v in ranges if v is not None], t0, t1, nice),
-        _line("rate", "Adding", " " + lb["dist"] + "/h", [(t, units.distance(v)) for t, v in rate if v is not None], t0, t1, nice, "line", held),
-        _line("volts", "Volts", " V", volts, t0, t1, lambda v: nice(v, zero=False), "line", held),
-        _line("amps", "Amps", " A", amps, t0, t1, nice, "line", held),
-        _line("temp", "Outside", lb["temp"], [(t, units.temperature(v)) for t, v in outside if v is not None and v > NO_READING], t0, t1, lambda v: nice(v, zero=False)),
+        line("level", "Battery", "%", levels, level_scale),  # the session's own window, so 65→80% is a climb, not a flat line
+        line("range", "Range", " " + lb["dist"], ranges, nice, units.distance),
+        line("rate", "Adding", " " + lb["dist"] + "/h", rate, nice, units.distance),
+        line("volts", "Volts", " V", volts, lambda v: nice(v, zero=False)),
+        line("amps", "Amps", " A", amps, nice),
+        line("temp", "Outside", lb["temp"], [r for r in outside if r[2] is not None and r[2] > NO_READING], lambda v: nice(v, zero=False), units.temperature),
     ]
     primary = power or {"key": "power", "label": "Power", "unit": " kW", "lo": 0, "hi": 10, "points": []}
     return payload(t0, t1, primary, [x for x in rest if x], [], [event], ticks(t0, t1, tz), on=on, tz=tz)
@@ -343,11 +372,14 @@ def steady(vals: list[float], share: float = 0.05) -> tuple[float, float]:
     return nice([mid - half, mid + half], zero=False)
 
 
-def series_chart(t0, t1, primary: dict, extras: list[dict], tz) -> dict:
+def series_chart(t0, t1, primary: dict, extras: list[dict], tz, dots=()) -> dict:
     """A chart of readings over days or months with no lane of states and no events:
     each line given as {key, label, unit, series, scale}, scale "pct" (0–100), "zero",
-    "tight" or "steady" (at least ±5% of its middle)."""
+    "tight" or "steady" (at least ±5% of its middle). `dots`: single readings on the first line's scale."""
     scales = {"pct": lambda v: (0, 100), "zero": nice, "tight": lambda v: nice(v, zero=False), "steady": steady}
     make = lambda x: _line(x["key"], x["label"], x["unit"], x["series"], t0, t1, scales[x["scale"]])
     lead = make(primary) or {"key": primary["key"], "label": primary["label"], "unit": primary["unit"], "lo": 0, "hi": 100, "points": []}
-    return payload(t0, t1, lead, [x for x in (make(e) for e in extras) if x], [], [], ticks(t0, t1, tz), tz=tz)
+    if dots:
+        lead["lo"], lead["hi"] = scales[primary["scale"]]([p[1] for p in lead["points"]] + [d[1] for d in dots])
+    out = payload(t0, t1, lead, [x for x in (make(e) for e in extras) if x], [], [], ticks(t0, t1, tz), tz=tz)
+    return dict(out, dots=list(dots)) if dots else out

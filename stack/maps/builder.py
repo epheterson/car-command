@@ -372,7 +372,10 @@ class Builder:
         self._quiet_logging(cfg)
         self._exec(["valhalla_build_tiles", "-c", str(cfg), str(merged)], out)
         filtered = out / "places.osm.pbf"
-        self._exec(["osmium", "tags-filter", str(merged), "nwr/place", "r/boundary=administrative", "nwr/name", "nwr/addr:housenumber", "-o", str(filtered), "--overwrite"], out)
+        self._exec(
+            ["osmium", "tags-filter", str(merged), "nwr/place", "r/boundary=administrative", "nwr/name", "nwr/addr:housenumber", "nwr/amenity=charging_station", "-o", str(filtered), "--overwrite"],
+            out,
+        )
         seq = out / "places.geojsonseq"
         self._exec(["osmium", "export", str(filtered), "-f", "geojsonseq", "-o", str(seq), "--overwrite"], out)
         if seq.exists() and seq.stat().st_size > 1:

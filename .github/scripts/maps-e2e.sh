@@ -7,8 +7,6 @@
 set -euo pipefail
 docker run -d --name maps -p 8090:8090 -v maps-e2e:/data cc-maps:ci
 for i in $(seq 1 30); do curl -sf localhost:8090/status >/dev/null && break; sleep 2; done
-curl -sf -X POST localhost:8090/regions/ensure -H 'Content-Type: application/json' -d '{"lat":43.7384,"lon":7.4246,"reason":"ci"}' | tee /tmp/ensure.json
-echo
 
 # What the add-on knows when this gives up: its status, its own log, and the build's.
 explain() {
@@ -18,6 +16,11 @@ explain() {
   echo "--- build logs"; docker exec maps sh -c 'tail -n 40 /data/builds/*/build.log' 2>&1 || true
   exit 1
 }
+
+# It reads Geofabrik's index first, which at times turns one runner away for minutes.
+curl -sf --retry 4 --retry-delay 30 --retry-max-time 300 -X POST localhost:8090/regions/ensure -H 'Content-Type: application/json' -d '{"lat":43.7384,"lon":7.4246,"reason":"ci"}' -o /tmp/ensure.json \
+  || explain "ensure did not answer (Geofabrik's index?)"
+cat /tmp/ensure.json; echo
 
 # Monaco is in Provence's outline too; the add-on takes Monaco when its size is known.
 grep -q '"monaco"' /tmp/ensure.json || explain "ensure chose another region than Monaco"

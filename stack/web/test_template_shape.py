@@ -372,9 +372,10 @@ def test_dark_maps_take_the_sites_own_tones_and_the_controls_follow_the_theme():
     assert "var(--panel)" in rule[: rule.index("}")] and "var(--ink)" in rule[: rule.index("}")]
 
 
-def test_the_map_credit_stays_on_one_line_on_a_phone():
+def test_the_map_credit_is_small_and_on_one_line():
     css = (Path(__file__).parent / "static" / "style.css").read_text()
-    assert "@media (max-width: 600px) { .leaflet-container .leaflet-control-container .leaflet-control-attribution { font-size:10px;" in css
+    rule = css[css.index(".leaflet-container .leaflet-control-container .leaflet-control-attribution {") :].split("}")[0]
+    assert "font-size:9px" in rule and "white-space:nowrap" in css[css.index(".cc-credit .leaflet-control-container") :].split("}")[0]
 
 
 def test_map_popups_and_tooltips_are_text_never_html():

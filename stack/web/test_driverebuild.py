@@ -450,3 +450,42 @@ def test_a_row_stretched_over_the_silence_does_not_hide_its_drives():
     ]
     wanted = dr.plan_drives(filled, drive + still(at(2, 41), at(2, 50), 1020.0), [], NOW)
     assert len(wanted) == 1 and abs((wanted[0]["end"] - at(2, 40)).total_seconds()) <= 60
+
+
+def quiet(minutes, miles, after_speed=45.0, before=30, after=20):
+    """A drive at 45 mph that goes silent for `minutes` and is `miles` further when it is heard again, still moving."""
+    t = lambda m: at(0, 0) + timedelta(minutes=m)  # noqa: E731
+    back = before + minutes
+    states = [st(t(0), t(back + after), "DRIVING"), st(t(back + after + 1), t(back + after + 30), "PARKED")]
+    odo = 100 + before * 0.75
+    fx = fixes(t(0), t(before), 100.0, odo, speed=45.0) + fixes(t(back), t(back + after), odo + miles, odo + miles + after * 0.75, speed=after_speed)
+    return states, fx, t
+
+
+def drives_of(states, fx, t, charges=()):
+    return dr.plan_drives(states, fx, charges, now=t(24 * 60))
+
+
+def test_a_silence_its_miles_account_for_is_one_drive():
+    """2026-12-28: 34 minutes and 20.6 miles with no signal, moving either side, came out as drive, Offline, drive."""
+    drives = drives_of(*quiet(34, 20.6))
+    assert len(drives) == 1 and round(drives[0]["miles"], 1) == 58.1 and drives[0]["unlogged"] is None
+    assert len(drives_of(*quiet(34, 18.0))) == 2, "ten minutes nothing explains: it may have stopped"
+    assert len(drives_of(*quiet(75, 56.0))) == 2, "over an hour the pace either side says little"
+    assert len(drives_of(*quiet(34, 30.0))) == 1, "a faster road between two slower ones"
+    assert len(drives_of(*quiet(34, 100.0))) == 2, "176 mph is a bad reading"
+
+
+def test_a_silence_with_a_charge_in_it_or_a_standing_end_is_not_one_drive():
+    states, fx, t = quiet(34, 22.0)
+    assert len(drives_of(states, fx, t, [(t(40), t(50))])) == 2
+    assert len(drives_of(*quiet(34, 22.0, after_speed=0.0))) == 2, "standing when the signal came back"
+
+
+def test_a_drive_joined_over_a_silence_takes_both_trips_and_stays_joined():
+    states, fx, t = quiet(34, 22.0)
+    wanted = drives_of(states, fx, t)
+    trips = [trip(1, t(0), t(30)), trip(2, t(64), t(84))]
+    acts = dr.plan_changes(wanted, trips)
+    assert sorted(a["do"] for a in acts) == ["change", "merge"]
+    assert [a["do"] for a in dr.plan_changes(wanted, apply(trips, acts))] == ["keep"]

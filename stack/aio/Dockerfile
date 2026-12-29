@@ -65,7 +65,7 @@ RUN cd "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])'
  && for p in /tmp/patches/*.patch; do git apply -p2 "$p" || exit 1; done && rm -rf /tmp/patches
 # The same build argument as the connector image, and the same local wheels; see CC_CONNECTORS
 # in stack/.env.example.
-ARG CC_CONNECTORS="carconnectivity-connector-lucid==0.4.0"
+ARG CC_CONNECTORS="carconnectivity-connector-lucid==0.5.1"
 COPY cc/wheels/ /tmp/wheels/
 RUN printf '%s\n' "$CC_CONNECTORS" | tr ';' '\n' | sed 's/^ *//; /^$/d' > /tmp/connectors.txt \
  && pip install --no-cache-dir --find-links /tmp/wheels -r /tmp/connectors.txt && rm -rf /tmp/connectors.txt /tmp/wheels

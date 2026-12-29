@@ -1,6 +1,6 @@
 # Lucid
 
-Car Command reads a Lucid through [CarConnectivity-connector-lucid](https://github.com/epheterson/CarConnectivity-connector-lucid), which talks to the same mobile API the Lucid app uses. It is unofficial: not made or endorsed by Lucid, and Lucid can change that API. The connector is pinned at 0.4.0 in the images.
+Car Command reads a Lucid through [CarConnectivity-connector-lucid](https://github.com/epheterson/CarConnectivity-connector-lucid), which talks to the same mobile API the Lucid app uses. It is unofficial: not made or endorsed by Lucid, and Lucid can change that API. The connector is pinned at 0.5.1 in the images.
 
 ## Models
 

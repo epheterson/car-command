@@ -43,7 +43,7 @@ def row_parts(r: dict, units, cur: str) -> dict:
         pills = [_hm(r.get("duration")), f"{units.per_distance(wh):.0f} {units.labels['econ']}" if wh else "", _money(r.get("cost"), cur, r.get("cost_estimate"))]
         big = f"{units.distance(miles):.1f} {units.labels['dist']}" if miles is not None else "—"
     else:
-        estimate = r.get("cost_estimate") or r.get("cost_source") == "average"
+        estimate = r.get("cost_estimate") or r.get("cost_source") in ("average", "charger")
         pills = [_hm(r.get("duration")), "fast" if r.get("charging_type") == "DC" else "", _money(r.get("cost"), cur, estimate)]
         big = "Charging now" if r.get("live") else "No end logged" if r.get("open") else f"{r['kwh']:.1f} kWh" if r.get("kwh") is not None else "—"
     return {"title": r.get("title") or "", "pills": [p for p in pills if p], "big": big, "sub": _battery(r)}
@@ -156,9 +156,16 @@ def detail_line(r: dict, units, cur: str) -> list[str]:
     return out
 
 
+def drive_title(d: dict) -> str:
+    """ "Home → Work"; a stretch with no signal is "Offline", with where its owner says it stopped."""
+    if d.get("no_signal"):
+        return " · ".join(["Offline", *[", ".join(s["name"] for s in d["stops"])]] if d.get("stops") else ["Offline"])
+    return f"{d.get('from') or '?'} → {d.get('to') or '?'}"
+
+
 def as_drive(d: dict) -> dict:
     """A drive from the lists in the shape the rows read."""
-    return dict(d, kind="drive", title=f"{d.get('from') or '?'} → {d.get('to') or '?'}", start=d.get("start_date"), end=d.get("destination_date"))
+    return dict(d, kind="drive", title=drive_title(d), start=d.get("start_date"), end=d.get("destination_date"))
 
 
 def as_charge(c: dict) -> dict:

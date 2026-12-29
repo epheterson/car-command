@@ -9,7 +9,6 @@
 - [Local maps](maps.md): place names and road matching on your own box
 - [API and exports](api.md): tokens, JSON endpoints, CSV
 - [Troubleshooting](troubleshooting.md): one entry per symptom
-- [Roadmap](roadmap.md): what is planned next
 
 For maintainers: [repository settings](repo-settings.md) (GitHub settings for the published repository) and [code scanning notes](security-notes.md).
 

@@ -19,6 +19,8 @@ import chartdata
 # A charge that stops at 20 % says little about 100 %: the estimate is extrapolated five
 # times over. Charges that end at this level or above are the points.
 MIN_LEVEL = 60
+# A charge that ended here filled the pack: its range at 100 % was read, not worked out.
+FULL_LEVEL = 99.95
 # The most points the line is drawn through, and the fewest miles a bucket spans.
 MAX_POINTS = 120
 MIN_BUCKET_MI = 100
@@ -42,6 +44,18 @@ def clean(rows: list[tuple], min_level: float = MIN_LEVEL) -> list[tuple]:
         return []
     mid = median(p[2] for p in pts)
     return sorted((p for p in pts if mid * 2 / 3 <= p[2] <= mid * 1.5), key=lambda p: (p[1], p[0]))
+
+
+def measured(rows: list[tuple], min_level: float = MIN_LEVEL) -> list[tuple]:
+    """The charges that ended at 100 %, as clean() gives them, oldest first."""
+    full = {(at, odo) for at, odo, _, level in rows if level is not None and level >= FULL_LEVEL}
+    return sorted(p for p in clean(rows, min_level) if (p[0], p[1]) in full)
+
+
+def dots(pts: list[tuple], units, tz, by: str = "date") -> list[list]:
+    """measured() as chart.js marks on the line's own scale: [x, y, what the hover card says]."""
+    d, unit = units.distance, units.labels["dist"]
+    return [[round(d(odo), 1) if by == "odo" else at.timestamp(), round(d(full), 1), f"Measured at 100%: {d(full):,.0f} {unit}, {at.astimezone(tz):%b %-d, %Y}"] for at, odo, full in pts]
 
 
 def bucket_size(span_mi: float, most: int = MAX_POINTS) -> float:
@@ -130,6 +144,7 @@ def report(rows: list[tuple], start: float | None = None, min_level: float = MIN
         "ready_at": ready_at,
         "short": short,
         "points": bs,
+        "measured": measured(rows, min_level),
         "charges": len(pts),
         "min_level": min_level,
         "now": now,
@@ -193,7 +208,8 @@ def chart(rep: dict, units, tz, by: str = "odo", versions=()) -> dict:
     The card names each point by its date and odometer whichever the axis. Display units."""
     bs, d = rep["points"], units.distance
     unit = " " + units.labels["dist"]
-    lo, hi = round_axis([d(b["full"]) for b in bs] + [d(b["trend"]) for b in bs])
+    filled = dots(rep["measured"], units, tz, by)
+    lo, hi = round_axis([d(b["full"]) for b in bs] + [d(b["trend"]) for b in bs] + [p[1] for p in filled])
     x = (lambda b: round(d(b["odo"]), 1)) if by == "odo" else (lambda b: b["at"].timestamp())
     seq = bs if by == "odo" else sorted(bs, key=lambda b: b["at"])
     names = [f"{b['at'].astimezone(tz):%b %-d, %Y} · {d(b['odo']):,.0f}{unit}" for b in seq]
@@ -202,7 +218,8 @@ def chart(rep: dict, units, tz, by: str = "odo", versions=()) -> dict:
         {"key": "trend", "label": "Trend", "unit": unit, "lo": lo, "hi": hi, "points": [[x(b), round(d(b["trend"]), 1)] for b in seq]},
         {"key": "n", "label": "Charges", "unit": "", "lo": 0, "hi": max(b["n"] for b in bs) * 4, "points": [[x(b), b["n"]] for b in seq]},
     ]
-    first, last = min(b["at"] for b in bs), max(b["at"] for b in bs)
+    # a full charge can sit just past the median of the first or last bucket: the axis reaches it
+    first, last = min([b["at"] for b in bs] + [p[0] for p in rep["measured"]]), max([b["at"] for b in bs] + [p[0] for p in rep["measured"]])
 
     def place(items):
         out = []
@@ -218,7 +235,8 @@ def chart(rep: dict, units, tz, by: str = "odo", versions=()) -> dict:
     mk = place((y, str(y.year)) for y in year_starts(first, last, tz))
     rug = place((at, v) for v, at in versions)
     if by == "odo":
-        x0, x1 = d(bs[0]["odo"]), d(bs[-1]["odo"])
+        odos = [round(d(o), 1) for o in [b["odo"] for b in bs] + [p[1] for p in rep["measured"]]]  # as they are drawn
+        x0, x1 = min(odos), max(odos)
         ticks = [[t[0], t[1] + unit, t[2]] for t in chartdata.dist_ticks(x0, x1)]
         out = chartdata.distance_payload(x0, x1, primary, extras, ticks, unit, marks=mk, on=["trend"])
     else:
@@ -228,4 +246,6 @@ def chart(rep: dict, units, tz, by: str = "odo", versions=()) -> dict:
     out["line"] = True  # estimates joined straight, no fill (chart.js)
     if rug:
         out["rug"] = sorted(rug)
+    if filled:
+        out["dots"] = filled
     return out

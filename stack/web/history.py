@@ -299,6 +299,9 @@ def _keep_no_signal(conn, kept: dict) -> None:
         del kept["trips"][starts[i]]
         kept["trips"].setdefault(old, i)
         kept["ends"]["trips"][i] = None  # no end matches it: moved_ends drops the facts worked out from the moved start
+    for (i,) in map(_t, conn.execute("DELETE FROM cc_early_ends WHERE trip_id = ANY(%s) RETURNING trip_id", (ids,)).fetchall()):
+        filled.append(i)
+        kept["ends"]["trips"][i] = None
     kept["refill"] = min((starts[i] for i in filled), default=None)
 
 
@@ -619,12 +622,42 @@ def _late_start(conn, vin: str, g: dict) -> bool:
     return True
 
 
-def fill_gaps(conn, vin: str, since: datetime, dry_run: bool = False, auto: bool = False, ids: dict | None = None) -> list[dict]:
+def _early_end(conn, vin: str, g: dict) -> bool:
+    """End the drive the signal was lost in where the car was next heard parked (nosignal: a lost end), and have its
+    facts and route worked out again. A source's own energy for it stopped with the signal: the missed miles are added
+    at the same rate. The rebuild may put the old end back, so this can run again for the same drive."""
+    row = conn.execute(
+        "SELECT start_date, start_odometer, destination_date, destination_odometer, destination_position_latitude, destination_position_longitude FROM trips WHERE id = %s AND vin = %s FOR UPDATE",
+        (g["early_end"], vin),
+    ).fetchone()
+    if not row:
+        return False
+    start, odo0, *old = _t(row)
+    if (
+        old[0] != g["start"]
+        or conn.execute(
+            "SELECT 1 FROM trips WHERE vin = %s AND id <> %s AND start_date < %s AND COALESCE(destination_date, 'infinity') > %s LIMIT 1", (vin, g["early_end"], g["end"], old[0])
+        ).fetchone()
+    ):
+        return False
+    again = conn.execute("DELETE FROM cc_early_ends WHERE trip_id = %s RETURNING trip_id", (g["early_end"],)).fetchone()
+    conn.execute("INSERT INTO cc_early_ends (trip_id, vin, old_end, old_odometer, old_lat, old_lon, new_end) VALUES (%s, %s, %s, %s, %s, %s, %s)", (g["early_end"], vin, *old, g["end"]))
+    conn.execute(
+        "UPDATE trips SET destination_date = %s, destination_odometer = %s, destination_position_latitude = %s, destination_position_longitude = %s, destination_location_uid = NULL WHERE id = %s",
+        (g["end"], g["destination_odometer"], g["end_lat"], g["end_lon"], g["early_end"]),
+    )
+    if not again and odo0 is not None and old[1] - odo0 >= nosignal.MIN_MILES:
+        conn.execute("UPDATE cc_trip_extras SET kwh = kwh * %s WHERE vin = %s AND start_date = %s", ((g["destination_odometer"] - odo0) / (old[1] - odo0), vin, start))
+    driveedits.forget(conn, vin, [g["early_end"]], [start])
+    return True
+
+
+def fill_gaps(conn, vin: str, since: datetime, dry_run: bool = False, auto: bool = False, ids: dict | None = None, before: datetime | None = None) -> list[dict]:
     """Add the drives a car made out of coverage (nosignal.plan) to its trips, each marked in cc_gap_drives, for
     stretches that end at or after `since`. Returns the drives added (or, dry, that would be). Never over a trip:
     a stretch any trip overlaps is skipped, and a rerun finds nothing, the filled pair having no step left. A
     dry run reads only. `ids` (start -> id) is what a rewrite just removed: a drive made again takes its id back,
-    which its tag and hide are kept under."""
+    which its tag and hide are kept under. No stretch that ends at a drive begun after `before` is filled yet."""
     if not dry_run and not (_t(conn.execute("SELECT to_regclass(%s)", ("cc_gap_drives",)).fetchone()) or (None,))[0]:
         return []  # the site's startup makes it; a run before that waits
     lo = since - timedelta(days=1)  # the drive before the first stretch is the stretch's start
@@ -637,16 +670,18 @@ def fill_gaps(conn, vin: str, since: datetime, dry_run: bool = False, auto: bool
         ).fetchall()
     ]
     # the drive just before `lo` is the start of a stretch that reaches into the window
-    before = conn.execute(
+    prior = conn.execute(
         "SELECT id, start_date, destination_date, start_odometer, destination_odometer, start_position_latitude, start_position_longitude,"
         " destination_position_latitude, destination_position_longitude FROM trips WHERE vin = %s AND COALESCE(destination_date, now()) < %s ORDER BY start_date DESC LIMIT 1",
         (vin, lo),
     ).fetchone()
-    if before:
-        trips.insert(0, dict(zip(("id", "start", "end", "odo0", "odo1", "lat0", "lon0", "lat1", "lon1"), _t(before))))
+    if prior:
+        trips.insert(0, dict(zip(("id", "start", "end", "odo0", "odo1", "lat0", "lon0", "lat1", "lon1"), _t(prior))))
+    if before is not None:
+        trips = [t for t in trips if t["start"] <= before]
     fixes = [
-        dict(zip(("at", "lat", "lon", "odo", "level", "speed"), _t(r)))
-        for r in conn.execute("SELECT at, latitude, longitude, odometer, level, speed FROM cc_positions WHERE vin = %s AND at >= %s ORDER BY at", (vin, lo - nosignal.LEVEL_NEAR)).fetchall()
+        dict(zip(("at", "lat", "lon", "odo", "level", "speed", "state"), _t(r)))
+        for r in conn.execute("SELECT at, latitude, longitude, odometer, level, speed, state FROM cc_positions WHERE vin = %s AND at >= %s ORDER BY at", (vin, lo - nosignal.LEVEL_NEAR)).fetchall()
     ]
     cap = conn.execute("SELECT capacity FROM drives WHERE vin = %s ORDER BY id LIMIT 1", (vin,)).fetchone()
     charges = [
@@ -665,11 +700,18 @@ def fill_gaps(conn, vin: str, since: datetime, dry_run: bool = False, auto: bool
     if dry_run or not found:
         return found
     driveedits.lock(conn, vin)
-    conn.execute("DELETE FROM cc_gap_drives WHERE vin = %s AND trip_id NOT IN (SELECT id FROM trips WHERE vin = %s)", (vin, vin))  # a trip a re-import replaced
+    # a trip a re-import replaced; where its owner said the car stopped goes back to the drive that takes its id, or its stretch
+    lost = conn.execute("DELETE FROM cc_gap_drives WHERE vin = %s AND trip_id NOT IN (SELECT id FROM trips WHERE vin = %s) RETURNING trip_id, stops::text", (vin, vin))
+    stops = {i: said for i, said in (_t(r) for r in lost.fetchall()) if said}
+    begun, again = {i: at for at, i in (ids or {}).items() if i in stops}, {g["start"] for g in found}
     added = []
     for g in found:
         if g.get("late_start"):
             if _late_start(conn, vin, g):
+                added.append(g)
+            continue
+        if g.get("early_end"):
+            if _early_end(conn, vin, g):
                 added.append(g)
             continue
         if conn.execute("SELECT 1 FROM trips WHERE vin = %s AND start_date < %s AND COALESCE(destination_date, 'infinity') > %s LIMIT 1", (vin, g["end"], g["start"])).fetchone():
@@ -684,7 +726,9 @@ def fill_gaps(conn, vin: str, since: datetime, dry_run: bool = False, auto: bool
         ).fetchone()
         if was is not None:
             driveedits.forget(conn, vin, [was], [g["start"]])  # worked out on the drive as it was
-        conn.execute("INSERT INTO cc_gap_drives (trip_id, vin, note, window_only) VALUES (%s, %s, %s, %s)", (_t(row)[0], vin, g.get("note"), bool(g.get("window"))))
+        old = was if was in stops else nosignal.heir(g, {i: at for i, at in begun.items() if at == g["start"] or at not in again})
+        begun.pop(old, None)
+        conn.execute("INSERT INTO cc_gap_drives (trip_id, vin, note, window_only, stops) VALUES (%s, %s, %s, %s, %s)", (_t(row)[0], vin, g.get("note"), bool(g.get("window")), stops.pop(old, None)))
         if g["kwh"]:
             conn.execute("INSERT INTO cc_trip_extras (vin, start_date, kwh) VALUES (%s, %s, %s) ON CONFLICT (vin, start_date) DO UPDATE SET kwh = EXCLUDED.kwh", (vin, g["start"], g["kwh"]))
         added.append(g)

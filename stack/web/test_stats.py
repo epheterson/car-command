@@ -62,6 +62,35 @@ def test_the_time_of_use_split_answers_the_question_a_bill_asks():
     assert round(sum(p["kwh"] for p in out), 1) == 100.0
 
 
+def test_free_off_peak_hours_are_a_price_not_a_missing_one():
+    """Issue #57: a plan that charges nothing off-peak. What peak cost over it is the whole of it."""
+    import cost
+    from datetime import datetime, timezone
+
+    from stats import tou_split
+
+    was = cost._ACTIVE
+    cost.use_plan(cost.compile_rows("Home", [{"from": "2026-01-01", "off_peak": 0.0, "part_peak": 0.0, "peak": 0.25}], []))
+    try:
+        t = datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
+        split = tou_split([{"at_home": True, "session_start_date": t, "off_peak_kwh": 40.0, "part_peak_kwh": 0.0, "peak_kwh": 4.0}])
+    finally:
+        cost._ACTIVE = was
+    assert split["periods"][0]["rate"] == 0.0 and split["excess"] == 1.0
+
+
+def test_a_place_counts_its_free_charges_as_priced():
+    from datetime import datetime, timezone
+
+    from stats import charging_summary
+
+    t = datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
+    got = charging_summary(
+        [{"where": "Home", "session_start_date": t, "session_end_date": t, "kwh": 20.0, "cost": 0.0}, {"where": "Lake", "session_start_date": t, "session_end_date": t, "kwh": 9.0, "cost": None}]
+    )
+    assert {p["where"]: p["priced"] for p in got["places"]} == {"Home": 1, "Lake": 0}, "free is a price; Lake has none"
+
+
 def test_no_split_is_shown_when_nothing_was_priced():
     from stats import tou_split
 
@@ -270,3 +299,20 @@ def test_a_route_with_an_unnamed_end_filters_to_exactly_its_drives():
     assert ids(frm_id=7, to_id=1) == [1, 2] and ids(frm_id=1, to_id=7) == [3, 4], "one way each"
     assert ids(frm="Elm Street, Springfield", to="Home") == [1, 2, 5, 6], "by name, two found places that share a name are one: the id is what tells them apart"
     assert ids(frm_id=999, to_id=1, both_ways=True) == [], "an id no drive has matches nothing, not everything"
+
+
+def test_an_offline_stretch_is_miles_and_a_free_period_costs_nothing_a_mile():
+    t = datetime(2026, 3, 2, 17, 0, tzinfo=PT)
+    d = {"start_date": t, "destination_date": t + timedelta(minutes=30), "miles": 10.0}
+    ch = {"session_start_date": t, "session_end_date": t + timedelta(hours=1), "kwh": 20.0, "cost": 0.0}
+    r = summarize([d, dict(d, no_signal=True)], [ch], "month", PT, None)[0]
+    assert r["drives"] == 1 and r["miles"] == 20.0 and r["cost_per_mi"] == 0
+    assert summarize([d], [dict(ch, cost=None)], "month", PT, None)[0]["cost_per_mi"] is None, "no price is not free"
+
+
+def test_a_place_priced_from_the_last_visit_is_an_estimate():
+    from stats import charging_summary
+
+    t = datetime(2026, 3, 2, 17, 0, tzinfo=PT)
+    s = charging_summary([{"session_start_date": t, "session_end_date": t + timedelta(hours=1), "kwh": 20.0, "cost": 10.0, "cost_source": "charger", "where": "Alpha", "charging_type": "DC"}])
+    assert s["places"][0]["estimate"] and s["estimate_cost"] == 10.0 and s["estimate_areas"] == []

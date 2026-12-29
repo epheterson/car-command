@@ -17,7 +17,7 @@
   {% if e.kind == 'parked' %}{{ parts.gap_row(day_gap(dict(e, drop=e.get('lost')), e.title), dot, e.get('refs'), root ~ '/parked/' ~ (e.at.timestamp()|int) ~ '?vin=' ~ e.vin) }}
   {% elif e.kind == 'software' %}{{ parts.row(root ~ '/software' ~ q, e.at|local('%-I:%M %p'), e.title, [], '', '', icon('update'), dot) }}
   {% else %}{% set rp = day_row(e, cur) %}{% set thumb = (thumbs or {}).get(e.id) if e.kind == 'drive' else '' %}
-  {{ parts.row(root ~ ('/drives/' if e.kind == 'drive' else '/charges/') ~ e.id ~ q, e.at|local('%-I:%M %p'), e.title, rp.pills + ([e.tag] if e.get('tag') else []), rp.big, rp.sub, thumb, dot, none, e.get('refs'), e.kind, garage=e.get('garage')) }}
+  {{ parts.row(root ~ ('/drives/' if e.kind == 'drive' else '/charges/') ~ e.id ~ q, e.at|local('%-I:%M %p'), e.title, rp.pills + (['until ' ~ e.end|local('%-I:%M %p' if e.end|local('%F') == e.at|local('%F') else '%a %-I:%M %p')] if e.get('no_signal') and e.end else []) + ([e.tag] if e.get('tag') else []), rp.big, rp.sub, thumb, dot, none, e.get('refs'), e.kind, garage=e.get('garage'), offline=e.get('no_signal')) }}
   {% endif %}
 {% endfor %}</div>
 </section>

@@ -11,7 +11,7 @@ services:
       context: ./cc
       args:
         # Which connectors the image carries; see CC_CONNECTORS in .env.example.
-        CC_CONNECTORS: ${CC_CONNECTORS:-carconnectivity-connector-lucid==0.4.0}
+        CC_CONNECTORS: ${CC_CONNECTORS:-carconnectivity-connector-lucid==0.5.1}
     image: ${COMPOSE_PROJECT_NAME:-carcommand}-cc
     container_name: ${COMPOSE_PROJECT_NAME:-carcommand}-cc
     restart: always

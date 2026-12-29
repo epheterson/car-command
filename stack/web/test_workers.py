@@ -20,7 +20,12 @@ class Conn:
         return False
 
     def execute(self, q, params=None):
-        self.sql.append((q, params))
+        if not q.startswith("SELECT latitude"):  # the recorder's look at a car's last position: none yet
+            self.sql.append((q, params))
+        return self
+
+    def fetchone(self):
+        return None
 
     def commit(self):
         pass

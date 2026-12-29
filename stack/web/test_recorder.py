@@ -30,7 +30,11 @@ def test_tick_inserts_only_when_needed():
             return False
 
         def execute(self, sql, params=None):
-            inserted.append(params) if params else None
+            inserted.append(params) if sql.startswith("INSERT") else None
+            return self
+
+        def fetchone(self):
+            return None
 
         def commit(self):
             pass
@@ -319,6 +323,10 @@ def test_a_live_position_keeps_the_raw_gps_height_beside_it():
 
         def execute(self, q, params=None):
             sql.append((q, params))
+            return self
+
+        def fetchone(self):
+            return None
 
         def commit(self):
             pass
@@ -332,6 +340,39 @@ def test_a_live_position_keeps_the_raw_gps_height_beside_it():
     r.lasts.clear()
     r.fetch_live = lambda: {**car, "elevation_raw": None}
     assert r.tick() and [x for x in sql if "cc_positions" in x[0]][-1][1][-1] is None, "a Tesla, or connector 0.3.1"
+
+
+def test_a_restart_is_not_a_reading_of_a_car_out_of_reach():
+    """2026-12-27: a car silent since 6:34 PM read as driving again after each site update, its last values written anew."""
+    import recorder as rec
+
+    wrote = []
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, q, params=None):
+            if q.startswith("INSERT INTO cc_positions"):
+                wrote.append(params)
+            return self
+
+        def fetchone(self):
+            return {"latitude": 39.78, "longitude": -89.65, "odometer": 100.0, "state": "Driving"}
+
+        def commit(self):
+            pass
+
+    car = {"vin": "V1", "live": True, "lat": 39.78, "lon": -89.65, "status": "Driving", "odometer_mi": 100.0}
+    r = rec.Recorder(fetch_live=lambda: car, connect=Conn, webhook_url="")
+    r.tick()
+    assert wrote == [], "the same values again say nothing about when the car was last heard from"
+    r.fetch_live = lambda: dict(car, lat=39.79)
+    r.tick()
+    assert len(wrote) == 1, "a new position does"
 
 
 def test_a_cars_event_carries_the_car_the_place_and_when_to_the_webhook_and_the_event_hook(monkeypatch):

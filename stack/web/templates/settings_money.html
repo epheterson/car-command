@@ -23,7 +23,7 @@
 {% macro rate_fields(i, r, cur) -%}
 <div class="set-row"><label class="set-l" for="from{{ i }}">From</label><div class="set-c"><input class="field" type="date" id="from{{ i }}" name="from{{ i }}" value="{{ r.from if r else '' }}"></div></div>
 {% for k, fld in (('off_peak', 'off'), ('part_peak', 'part'), ('peak', 'peak')) %}
-<div class="set-row"><label class="set-l" for="{{ fld }}{{ i }}">{{ periods[k] }}</label><div class="set-c">{{ s.num(fld ~ i, r[k] if r else none, unit='/kWh', pre=cur, step='0.001', min=0, id=fld ~ i) }}</div></div>
+<div class="set-row"><label class="set-l" for="{{ fld }}{{ i }}">{{ periods[k] }}</label><div class="set-c">{{ s.num(fld ~ i, r[k] if r else none, unit='/kWh', pre=cur, step='any', min=0, id=fld ~ i) }}</div></div>
 {% endfor %}
 {%- endmacro %}
 
@@ -32,6 +32,7 @@
 {% set g = plan_grid %}
 {% set cur = st.currency %}
 <form id="money" method="post" action="{{ root }}/settings/money{{ q }}" class="groups settings" data-savebar><input type="hidden" name="csrf_token" value="{{ csrf }}">
+{% if form_error %}<p class="notice err" role="alert">Not saved. {{ form_error }}</p>{% endif %}
 
 <section class="group">
   <h2 class="sec">Home plan</h2>
@@ -77,7 +78,7 @@
     {% if g.versions %}<div class="set-row cols" aria-hidden="true"><span class="set-l"></span><span class="set-v">Cheapest to dearest</span></div>{% endif %}
     {% macro version_row(v) %}
     <details class="set-x"><summary class="set-row"><span class="set-l">{{ v.label }}{% if v.now %}<span class="badge">Now</span>{% endif %}</span><span class="set-v">{{ v.summary }}</span></summary>
-      <div class="set-p">{% for p in v.periods %}<div class="set-row"><label class="set-l" for="{{ p.field }}">{{ p.label }}</label><div class="set-c">{{ s.num(p.field, p.price, unit='/kWh', pre=cur, step='0.001', min=0, id=p.field) }}</div></div>{% endfor %}</div>
+      <div class="set-p">{% for p in v.periods %}<div class="set-row"><label class="set-l" for="{{ p.field }}">{{ p.label }}</label><div class="set-c">{{ s.num(p.field, p.price, unit='/kWh', pre=cur, step='any', min=0, id=p.field) }}</div></div>{% endfor %}</div>
     </details>{% endmacro %}
     {% for v in g.versions[:g.shown] %}{{ version_row(v) }}{% endfor %}
     {% if g.versions[g.shown:] %}<details class="set-x rate-more"><summary class="set-row"><span class="set-l">Earlier prices</span><span class="set-v">{{ g.versions[g.shown:]|length }}</span></summary>
@@ -150,6 +151,21 @@
   </div>
 </section>{% endif %}
 
+{% if form_error %}<script>
+// A refused save keeps what was typed: every field of the form gets its posted value back.
+document.addEventListener("DOMContentLoaded", function () {
+  var typed = {{ typed|tojson }}, form = document.getElementById("money");
+  Array.prototype.forEach.call(form.elements, function (e) {
+    if (!e.name || e.type === "hidden") return;
+    if (e.type === "checkbox" || e.type === "radio") e.checked = e.name in typed && typed[e.name] === e.value;
+    else if (e.name in typed && e.value !== typed[e.name]) {
+      e.value = typed[e.name];
+      for (var d = e.closest("details"); d; d = d.parentElement.closest("details")) d.open = true;
+    }
+  });
+  form.dispatchEvent(new Event("change"));
+});
+</script>{% endif %}
 {% if plan and not plan_fits %}<form id="plan-clear" method="post" action="{{ root }}/settings/money/plan/clear{{ q }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endif %}
 {% if rates %}<form id="avg-refresh" method="post" action="{{ root }}/settings/money/averages{{ q }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endif %}
 {% endblock %}

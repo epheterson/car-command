@@ -239,8 +239,11 @@ class TeslaMatePoller:
     def past_from(self, tm, vin: str, car_id: int) -> tuple[datetime | None, datetime | None]:
         """Where the next stretch of older history ends (everything from there on is stored), and where the
         import before it ends: a file loaded years ago holds its own time, not the time since. No end while
-        a drive or charge that began before the live window is still going, or before the first rebuild."""
+        a drive or charge that began before the live window is still going, before the first rebuild, or
+        while another source writes the car."""
         with self.connect() as conn:
+            if history_writer.writes(conn, vin, "teslamate") is False:
+                return None, None  # another source writes this car's history: nothing to read a month for
             kept = _t(conn.execute("SELECT value FROM cc_state WHERE key = %s", (f"teslamate_past:{vin}",)).fetchone())
             held = [_t(r) for r in conn.execute("SELECT first_at, last_at FROM cc_imports WHERE vin = %s AND first_at IS NOT NULL AND last_at IS NOT NULL", (vin,)).fetchall()]
             mine = _t(conn.execute("SELECT first_at FROM cc_imports WHERE id = %s", (import_id(vin),)).fetchone())

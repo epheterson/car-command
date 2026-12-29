@@ -12,7 +12,8 @@ A drive breaks at:
 - PARKED, OFFLINE or any state that is not IGNITION_ON/DRIVING;
 - an IGNITION_ON of 5 minutes or more, or one a charge overlaps;
 - a gap of 10 minutes or more between readings: the odometer step across it is unlogged
-  miles, belonging to neither drive, and no line is drawn over it;
+  miles, belonging to neither drive, and no line is drawn over it. Unless the car drove on
+  through it (`drove_on`): moving at both ends, no charge, and the miles account for the time;
 - a stationary run of 5 minutes or more (same odometer, no speed).
 Shorter stops stay inside the drive.
 
@@ -53,6 +54,12 @@ BREAK_IGNITION = timedelta(minutes=5)
 GAP = timedelta(minutes=10)
 STILL = timedelta(minutes=5)
 STILL_MI = 0.05  # an odometer step smaller than this is the car standing
+# A silence is one drive carrying on when the miles in it leave no more than this unexplained at the car's own pace either
+# side. Set on the owner's drives, 11,900 stretches blanked out: 91 % of unbroken ones stay whole and 95 % of stops of ten
+# minutes or more are still found.
+UNEXPLAINED = timedelta(minutes=7)
+DROVE_ON_MAX = timedelta(hours=1)  # over a longer silence the pace either side says little
+PACE = timedelta(minutes=10)
 MIN_MI = 0.05  # a piece that moved less than this is not a drive
 HOLE = timedelta(minutes=10)  # state rows further apart than this are not one run
 SLACK = timedelta(minutes=3)  # the recorder and the plugin poll the same tree a minute apart at most
@@ -168,7 +175,33 @@ def segments(states: list[dict], charges: list[tuple[datetime, datetime]]) -> li
     return out
 
 
-def pieces(fx: list[dict]) -> tuple[list[tuple[int, int]], dict[int, dict]]:
+def drove_on(fx: list[dict], k: int, charges: list[tuple[datetime, datetime]] = ()) -> bool:
+    """Whether the silence between readings k-1 and k was one drive going on: the car moving at both, no charge in it,
+    and its miles taking about as long as it lasted."""
+    a, b = fx[k - 1], fx[k]
+    gone = b["at"] - a["at"]
+    if gone > DROVE_ON_MAX or a["odo"] is None or b["odo"] is None or not (a["speed"] or 0) > 0 or not (b["speed"] or 0) > 0:
+        return False
+    if any(c0 < b["at"] and c1 > a["at"] for c0, c1 in charges):
+        return False
+    if (b["odo"] - a["odo"]) / (gone.total_seconds() / 3600) > nosignal.MAX_MPH:
+        return False  # a bad odometer reading, not miles driven
+    before, after = [], []
+    for f in reversed(fx[:k]):
+        if a["at"] - f["at"] > PACE:
+            break
+        before.append(f["speed"] or 0)
+    for f in fx[k:]:
+        if f["at"] - b["at"] > PACE:
+            break
+        after.append(f["speed"] or 0)
+    means = [sum(v) / len(v) for v in ([s for s in side if s > 3] for side in (before, after)) if v]
+    if len(means) < 2:
+        return False
+    return gone - timedelta(hours=(b["odo"] - a["odo"]) / (sum(means) / 2)) <= UNEXPLAINED
+
+
+def pieces(fx: list[dict], charges: list[tuple[datetime, datetime]] = ()) -> tuple[list[tuple[int, int]], dict[int, dict]]:
     """Index ranges of readings that are one drive each, and for each range after a dead
     stretch what that stretch left unlogged: {first index: {"miles", "minutes"}}."""
     cuts: list[tuple[int, int]] = []
@@ -184,7 +217,9 @@ def pieces(fx: list[dict]) -> tuple[list[tuple[int, int]], dict[int, dict]]:
     for k in range(1, len(fx)):
         a, b = fx[k - 1], fx[k]
         step = None if a["odo"] is None or b["odo"] is None else b["odo"] - a["odo"]
-        if b["at"] - a["at"] >= GAP:
+        if b["at"] - a["at"] >= GAP and drove_on(fx, k, charges):
+            close()
+        elif b["at"] - a["at"] >= GAP:
             close()
             cuts.append((k - 1, k))
             gaps[k] = {"miles": max(step or 0.0, 0.0), "minutes": _span(a["at"], b["at"]) / 60}
@@ -204,11 +239,11 @@ def pieces(fx: list[dict]) -> tuple[list[tuple[int, int]], dict[int, dict]]:
     return out, gaps
 
 
-def plan_drives(states: list[dict], fixes: list[dict], charges: list[tuple[datetime, datetime]] = (), now: datetime | None = None) -> list[dict]:
+def plan_drives(states: list[dict], fixes: list[dict], charges: list[tuple[datetime, datetime]] = (), now: datetime | None = None, held: list[datetime] | None = None) -> list[dict]:
     """The drives these states and readings add up to, oldest first. Each has start, end,
     odometers and positions at both ends, miles, and `unlogged` ({"miles", "minutes"}) for the
     dead stretch just before it, if any. A drive still going, or that ended within SETTLE of
-    `now`, is left out."""
+    `now`, is left out, and its start added to `held`."""
     states = sorted(states, key=lambda s: s["first"])
     fixes = sorted((f for f in fixes if f["lat"] is not None and f["lon"] is not None), key=lambda f: f["at"])
     times = [f["at"] for f in fixes]
@@ -221,11 +256,13 @@ def plan_drives(states: list[dict], fixes: list[dict], charges: list[tuple[datet
             if seen and now - seen[-1] >= SILENCE:
                 seg, silent = dict(seg, end=seen[-1], open=False), True
         if seg["open"] or (now is not None and seg["end"] > now - SETTLE):
+            if held is not None:
+                held.append(seg["start"])
             continue
         fx = fixes[bisect.bisect_left(times, seg["start"] - EDGE) : bisect.bisect_right(times, seg["end"] + EDGE)]
         if len(fx) < 2:
             continue
-        ranges, gaps = pieces(fx)
+        ranges, gaps = pieces(fx, list(charges))
         before = len(out)
         for n, (s, e) in enumerate(ranges):
             if s == e:
@@ -476,7 +513,8 @@ def run(conn, vin: str, since: datetime, now: datetime | None = None, dry_run: b
         driveedits.lock(conn, vin)  # an edit and an import of this car wait for us, and we for them
         driveedits.unapply(conn, vin, since, now)  # the drives as the source had them; the edits go back on below
     states, fixes, charges, trips = load(conn, vin, lo, now)
-    wanted = [w for w in plan_drives(states, fixes, charges, now) if w["start"] >= since]
+    held: list[datetime] = []
+    wanted = [w for w in plan_drives(states, fixes, charges, now, held) if w["start"] >= since]
     recent = [t for t in trips if t["end"] is None or t["end"] >= since]
     actions = plan_changes(wanted, recent)
     gone = phantom_trips(recent, fixes, wanted, now)
@@ -489,7 +527,9 @@ def run(conn, vin: str, since: datetime, now: datetime | None = None, dry_run: b
         history.apply_trip_plan(conn, vin, actions)
         history.apply_car_on(conn, vin, since, now, car)
         driveedits.reapply(conn, vin)
-    actions += [{"do": "gap", "drive": g} for g in history.fill_gaps(conn, vin, since, dry_run, auto=True)]  # after the drives are right: a dead zone is the step between two of them
+    actions += [{"do": "gap", "drive": g} for g in history.fill_gaps(conn, vin, since, dry_run, auto=True, before=min(held, default=None))]
+    # after the drives are right: a dead zone is the step between two of them. Not past a drive held back above: one that
+    # came out of a dead zone still moving is not in `trips` yet, and its own miles would be filled as unseen.
     if not dry_run:
         conn.commit()
     return actions

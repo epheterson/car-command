@@ -12,7 +12,7 @@
 {# A drive: what it was in one line (its battery bold at the end), the maps with the speed key and
    replay under them, two headline figures, the chart, then every other figure in a quiet grid. #}
 <div class="pbar">
-  <h1>{{ place_refs(trip.from, [trip.get('from_ref')]) }} → {{ place_refs(trip.to, [trip.get('to_ref')]) }}</h1><span class="pbar-ctx keep">{% if trip.get('gap_window') and trip.destination_date %}sometime between {{ trip.start_date|local('%a %b %-d, %-I:%M %p') }} and {{ trip.destination_date|local('%-I:%M %p') if trip.destination_date|local('%Y-%m-%d') == trip.start_date|local('%Y-%m-%d') else trip.destination_date|local('%a %-I:%M %p') }}{% else %}{{ trip.start_date|local('%a %b %-d, %-I:%M %p') }}{% endif %}{% if trip.get('gap_window') %}{% elif trip.destination_date %} → {{ trip.destination_date|local('%-I:%M %p') if trip.destination_date|local('%Y-%m-%d') == trip.start_date|local('%Y-%m-%d') else trip.destination_date|local('%a %-I:%M %p') }}{% else %}, still going{% endif %}</span>
+  <h1>{% if trip.get('no_signal') %}Offline{% else %}{{ place_refs(trip.from, [trip.get('from_ref')]) }} → {{ place_refs(trip.to, [trip.get('to_ref')]) }}{% endif %}</h1><span class="pbar-ctx keep">{% if trip.get('gap_window') and trip.destination_date %}sometime between {{ trip.start_date|local('%a %b %-d, %-I:%M %p') }} and {{ trip.destination_date|local('%-I:%M %p') if trip.destination_date|local('%Y-%m-%d') == trip.start_date|local('%Y-%m-%d') else trip.destination_date|local('%a %-I:%M %p') }}{% else %}{{ trip.start_date|local('%a %b %-d, %-I:%M %p') }}{% endif %}{% if trip.get('gap_window') %}{% elif trip.destination_date %} → {{ '≈' if trip.get('lost_miles') }}{{ trip.destination_date|local('%-I:%M %p') if trip.destination_date|local('%Y-%m-%d') == trip.start_date|local('%Y-%m-%d') else trip.destination_date|local('%a %-I:%M %p') }}{% else %}, still going{% endif %}</span>
   <span class="sp"></span>{{ pn.inline(near, root, '?vin=' ~ car.vin) }}<a class="btn sm" href="{{ root }}/day?date={{ trip.start_date|local('%Y-%m-%d') }}{{ dq }}">Day ›</a>
 </div>
 {% if said %}<p class="said">{{ said }}</p>{% endif %}
@@ -22,7 +22,30 @@
 {% if has_map %}
 <div id="drv-maps" class="drv-maps" role="img" aria-label="Map of this drive: where it started, the route coloured by speed, where it ended"></div>
 {% endif %}
-{% if trip.get('no_signal') %}<div class="drv-key"><span class="drv-spd" title="The car had no signal. The distance is the odometer's, the times are the last and first readings either side, and the dashed line is straight, not the road taken.{% if trip.get('gap_note') %} {{ trip.gap_note }}{% endif %}">no signal · estimated · {% if trip.get('gap_window') %}times are a window · {% endif %}dashed line is straight</span></div>{% endif %}
+{% if trip.get('no_signal') %}<div class="drv-key"><span class="drv-spd" title="The car had no signal. The distance is the odometer's, the times are the last and first readings either side, and the dashed line is straight, not the road taken.{% if trip.get('gap_note') %} {{ trip.gap_note }}{% endif %}">no signal · estimated · {% if trip.get('gap_window') %}times are a window · {% endif %}dashed line is straight</span></div>{% elif trip.get('lost_miles') %}<div class="drv-key"><span class="drv-spd" title="The signal was lost while the car was moving, and it was next heard from parked here. The distance is the odometer's; the arrival is worked out from its last speed, and the energy from the drive before that.">no signal for the last {{ trip.lost_miles|dist(1) }} {{ u.dist }} · arrival estimated · dashed line is straight</span></div>{% endif %}
+{% if quiet_miles %}<div class="drv-key"><span class="drv-spd" title="The car was moving when the signal went and when it came back, and the miles between took about as long as the silence, so it is one drive. If it stopped there, split it below.">no signal for {{ quiet_miles|dist(1) }} {{ u.dist }} on the way{% if not matched %} · dashed line is straight{% endif %}</span></div>{% endif %}
+{# where it stopped while no signal said so: one quiet row, nothing asked #}
+{% if trip.get('no_signal') and trip.destination_date %}{% set stops = trip.get('stops') or [] %}{# a clock time says which day only when it comes once #}{% set long = (trip.destination_date - trip.start_date).total_seconds() > 86400 or (trip.start_date|local('%F') != trip.destination_date|local('%F') and trip.destination_date|local('%H:%M') >= trip.start_date|local('%H:%M')) %}
+<section class="group drv-stops"><div class="group-b">
+  {% for s in stops %}<form method="post" action="{{ root }}/drives/{{ trip.id }}/stops/remove" class="set-row"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="vin" value="{{ car.vin }}"><input type="hidden" name="i" value="{{ loop.index0 }}"><input type="hidden" name="name" value="{{ s.name }}"><span class="set-l">{{ s.name }}</span><span class="set-c">{% if s['at'] %}<span class="muted">{{ s['at']|local('%a %-I:%M %p' if long else '%-I:%M %p') }}</span>{% endif %}<button type="submit" class="btn sm" aria-label="Remove {{ s.name }}">Remove</button></span></form>{% endfor %}
+  <details class="set-x"><summary class="set-row"><span class="set-l">{{ 'Another stop?' if stops else 'Stopped somewhere?' }}</span><span class="set-v">Add</span></summary>
+    <form method="post" action="{{ root }}/drives/{{ trip.id }}/stops" class="set-p"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="vin" value="{{ car.vin }}">
+      {# lat and lon only say where to look first; at_lat and at_lon are the suggestion picked #}<input type="hidden" name="lat" value="{{ trip.destination_position_latitude or '' }}"><input type="hidden" name="lon" value="{{ trip.destination_position_longitude or '' }}"><input type="hidden" name="at_lat"><input type="hidden" name="at_lon">
+      <div class="set-row stack"><label class="set-l" for="stop-place">Place</label><div class="sugg"><input id="stop-place" class="field wide" type="text" name="place" required maxlength="120" autocomplete="off" enterkeyhint="done" data-suggest="mine" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="stop-list"><ul id="stop-list" class="sugg-list" role="listbox" hidden></ul></div></div>
+      <div class="set-row"><label class="set-l" for="stop-time">Time <span class="muted">optional</span></label><span class="set-c"><input id="stop-time" class="field" type="{{ 'datetime-local' if long else 'time' }}" name="time"></span></div>
+      <div class="acts"><button type="submit" class="btn primary">Add</button></div>
+    </form>
+  </details>
+</div></section>
+<script>
+(function () {
+  var f = document.getElementById("stop-place").form;
+  function put(la, lo) { f.elements.at_lat.value = la; f.elements.at_lon.value = lo; }
+  f.addEventListener("input", function (e) { if (e.isTrusted && e.target.name === "place") put("", ""); });
+  f.addEventListener("cc:suggestion", function (e) { put(e.detail.lat, e.detail.lon); });
+})();
+</script>
+{% endif %}
 {# under the maps: the replay, the drive's time at each speed as one bar (the bands it used), then the speed figures #}
 {% set used = (shares or [])|selectattr('share', 'ge', 0.005)|list %}
 <div class="drv-key">
@@ -47,8 +70,8 @@
 {% endif %}
 {# every other figure, a step quieter #}
 <dl class="dgrid">
-  <div><dt>Left</dt><dd>{{ trip.start_date|local('%-I:%M %p') }}</dd></div>
-  {% if trip.destination_date %}<div><dt>Arrived</dt><dd>{{ trip.destination_date|local('%-I:%M %p') }}</dd></div>{% endif %}
+  <div><dt>{{ 'Signal lost' if trip.get('no_signal') else 'Left' }}</dt><dd>{{ trip.start_date|local('%-I:%M %p') }}</dd></div>
+  {% if trip.destination_date %}<div><dt>{{ 'Signal back' if trip.get('no_signal') else 'Arrived' }}</dt><dd>{{ '≈' if trip.get('lost_miles') }}{{ trip.destination_date|local('%-I:%M %p') }}</dd></div>{% endif %}
   {% if trip.start_odometer is not none %}<div><dt>Odometer</dt><dd>{{ trip.start_odometer|dist(1) }}{% if trip.destination_odometer is not none %}–{{ trip.destination_odometer|dist(1) }}{% endif %} {{ u.dist }}</dd></div>{% endif %}
   {% if stats.rated_used is not none %}<div><dt>Rated used</dt><dd>{{ stats.rated_used|dist(1) }} {{ u.dist }}{% if trip.miles %}<small>for {{ trip.miles|dist(1) }} {{ u.dist }} driven</small>{% endif %}</dd></div>{% endif %}
   {% if stats.outside_start is defined or trip.temp_f is not none %}<div><dt>Outside</dt><dd>{% if stats.outside_start is defined %}{{ stats.outside_start|temp }}→{{ stats.outside_end|temp }}{% else %}{{ trip.temp_f|temp }}{% endif %} {{ u.temp }}</dd></div>{% endif %}
@@ -164,10 +187,11 @@
   // the maps start once their deferred scripts have run; they never wait for the brand's arrival
   document.addEventListener("DOMContentLoaded", function () { CCTrack.drive({
     el: "drv-maps",
-    pts: {{ timed|tojson }},
+    pts: {{ timed|tojson }}, quiet: {{ (quiet or [])|tojson }},
     {# the line's own ends when there is one: it runs from where the car was parked to where it parked again #}
     start: {{ 'null' if timed|length >= 2 else '[' ~ pos.start_position_latitude ~ ', ' ~ pos.start_position_longitude ~ ']' }},
-    end: {{ 'null' if timed|length >= 2 else '[' ~ pos.destination_position_latitude ~ ', ' ~ pos.destination_position_longitude ~ ']' }},
+    lost: {{ '[' ~ trip.lost_lat ~ ', ' ~ trip.lost_lon ~ ']' if trip.get('lost_miles') and trip.lost_lat is not none else 'null' }},
+    end: {{ 'null' if timed|length >= 2 and not trip.get('lost_miles') else '[' ~ pos.destination_position_latitude ~ ', ' ~ pos.destination_position_longitude ~ ']' }},
     steps: {{ (steps or [])|list|tojson }},
     colour: CCMap.palette[{{ colors.get(car.vin, 0) }}],
     tz: {{ chart.get("tz")|tojson }},

@@ -10,8 +10,8 @@
 // (a series of estimates) where readings otherwise step.
 (function () {
   var NS = "http://www.w3.org/2000/svg";
-  var WORD = { asleep: "Asleep", parked: "Parked", caron: "Car on, parked", driving: "Driving", charging: "Charging", unknown: "Not logged" };
-  var SINCE = { drive: "since leaving", charge: "since plug-in" };
+  var WORD = { asleep: "Asleep", parked: "Parked", caron: "Car on, parked", driving: "Driving", charging: "Charging", offline: "Offline", unknown: "Not logged" };
+  var SINCE = { drive: "since leaving", charge: "since plug-in", offline: "since signal lost" };
   // the figures whose change since the start means something; a change in volts or the outside
   // temperature since plug-in is noise, and "0°F" reads as a temperature
   var DELTA = { level: 1, range: 1, elevation: 1, full: 1 };
@@ -23,7 +23,7 @@
     if (!P || !P.points || !P.points.length) return;
     box.classList.toggle("p-level", P.key === "level"); // gold is the battery's line alone
     var svg = box.querySelector(".chart-svg"), hov = box.querySelector(".chart-hov"), area = box.querySelector(".chart-area");
-    var EX = data.extras || [], marks = data.marks || [], rug = data.rug || [], bands = data.bands || [], dist = data.xkind === "dist";
+    var EX = data.extras || [], marks = data.marks || [], rug = data.rug || [], rings = data.dots || [], bands = data.bands || [], dist = data.xkind === "dist";
     EX.forEach(function (x, i) { x.tone = x.tone || "x" + (i % 4); });
     // a line in the primary's own unit is drawn on the primary's scale, with no axis of its own
     EX.forEach(function (x) { if (x.unit === P.unit) { x.lo = P.lo; x.hi = P.hi; x.shared = true; } });
@@ -100,6 +100,11 @@
       });
       return d;
     }
+    // a dot on each reading the car sent, where they are far enough apart to tell one from the next
+    function said(s, g, cls) {
+      if (!s.said || !s.said.length || PW / s.said.length < 9) return;
+      s.said.forEach(function (t) { el("circle", { cx: X(t), cy: Y(s, onLine(s, t)), r: 2.5, "class": cls }, g); });
+    }
     // the area under a trace, closed down to the axis run by run
     function under(s, base) {
       if (s.draw !== "line") { var st = step(s); return st + "L" + X(end) + "," + base + "L" + X(s.points[0][0]) + "," + base + "Z"; }
@@ -160,16 +165,21 @@
       // a line of estimates on a cropped axis has no fill: a fill reads as an amount from zero
       if (!data.line) el("path", { d: under(P, T + PH), fill: "url(#" + gid + ")" });
       el("path", { d: trace(P), "class": "l-primary" });
+      said(P, null, "said said-p");
       if (data.avg) {
         var ay = Y(P, data.avg.value);
         el("line", { x1: L, x2: L + PW, y1: ay, y2: ay, "class": "avg" });
         tx(L + PW - 4, ay - 5, data.avg.label + " " + fmt(P, data.avg.value), "tk avg-t", "end");
       }
+      // readings that stand on their own beside the line (a charge that ended at 100%), named on hover
+      rings.forEach(function (k) { el("circle", { cx: X(k[0]), cy: Y(P, k[1]), r: 3.5, "class": "ring" }); });
       G.extra = el("g", {});  // after the fill, so the extra lines are not tinted by it
       if (LANE_H) {
         el("rect", { x: L, y: LANE_Y, width: PW, height: LANE_H, rx: 3, "class": "lane-bg" });
+        var hatch = el("pattern", { id: gid + "o", width: 5, height: 5, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
+        hatch.appendChild(el("rect", { width: 2, height: 5, "class": "hatch" }));
         (data.lane || []).forEach(function (s) {
-          el("rect", { x: X(s[0]), y: LANE_Y, width: Math.max(s[2] === "driving" ? 2 : 0.6, X(s[1]) - X(s[0])), height: LANE_H, "class": "ln-" + s[2] });
+          el("rect", { x: X(s[0]), y: LANE_Y, width: Math.max(s[2] === "driving" ? 2 : 0.6, X(s[1]) - X(s[0])), height: LANE_H, "class": "ln-" + s[2] }).style.fill = s[2] === "offline" ? "url(#" + gid + "o)" : "";
         });
       }
       if (SP) {
@@ -196,6 +206,7 @@
         if (!x.points.length) return;
         var g = el("g", { "class": "s-" + x.tone }, G.extra);
         el("path", { d: trace(x), "class": "l-extra" }, g);
+        said(x, g, "said");
         x.dot = el("circle", { r: 3.5, "class": "dot2 s-" + x.tone }, G.dots);
       });
       // one right-hand scale, the newest line's: two or three side by side would take the
@@ -211,19 +222,19 @@
     function laneAt(t) { var ln = data.lane || []; for (var i = 0; i < ln.length; i++) if (t >= ln[i][0] && t <= ln[i][1]) return ln[i]; return null; }
     function bandAt(t) { for (var i = 0; i < bands.length; i++) if (bands[i][3] && t >= bands[i][0] && t <= bands[i][1]) return bands[i]; return null; }
     // the mark under the pointer: within a few pixels of it
-    function rugAt(t) { var best = null; rug.forEach(function (m) { var d = Math.abs(X(m[0]) - X(t)); if (d <= 4 && (!best || d < best[0])) best = [d, m]; }); return best && best[1]; }
+    function near(list, t) { var best = null; list.forEach(function (m) { var d = Math.abs(X(m[0]) - X(t)); if (d <= 4 && (!best || d < best[0])) best = [d, m]; }); return best && best[1]; }
     function markAt(t) { var best = null; marks.forEach(function (m) { var d = Math.abs(X(m[0]) - X(t)); if (d <= 6 && (!best || d < best[0])) best = [d, m]; }); return best && best[1]; }
     function node(tag, cls, text, parent) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (parent) parent.appendChild(e); return e; }
     function card(t) {
       while (hov.firstChild) hov.removeChild(hov.firstChild);
       var ev = eventAt(t), ln = laneAt(t), bd = bandAt(t), mk = markAt(t);
-      var kind = ev ? (ev.kind === "drive" ? "driving" : "charging") : (ln ? ln[2] : "unknown");
+      var kind = ev ? ({ drive: "driving", offline: "offline" }[ev.kind] || "charging") : (ln ? ln[2] : "unknown");
       var nm = P.names ? P.names[idx(P.points, t)] : null;
       node("div", "hv-when", nm || (dist ? num(t) + (data.xunit || "") : when.format(new Date(t * 1000))), hov);
       if (hasLane) {
         var st = node("div", "hv-state", null, hov);
         node("i", "k-" + kind, null, st);
-        node("span", null, WORD[kind] + (ev && ev.title ? " · " + ev.title : "") + (ev ? " · " + hm(t - ev.a) + " in" : ""), st);
+        node("span", null, (ev && ev.kind === "offline" ? ev.title : WORD[kind] + (ev && ev.title ? " · " + ev.title : "")) + (ev ? " · " + hm(t - ev.a) + " in" : ""), st);
       }
       // every line's figure, the ones drawn first; inside a drive or charge, each one's change since it began
       var figs = node("div", "hv-figs", null, hov), rows = [P].concat(on, SP ? [SP] : [], EX.filter(function (x) { return on.indexOf(x) < 0; }));
@@ -242,9 +253,10 @@
       });
       var ctx = [];
       if (mk) ctx.push(mk[1]);
-      var rg = rugAt(t);
+      var rg = near(rug, t), ring = near(rings, t);
       if (G.rugHi) { G.rugHi.setAttribute("x1", rg ? X(rg[0]) : -10); G.rugHi.setAttribute("x2", rg ? X(rg[0]) : -10); }
       if (rg) ctx.push(rg[1]);
+      if (ring) ctx.push(ring[2]);
       if (bd) ctx.push(bd[3]);
       if (ev && ev.figs) ctx.push(ev.figs);
       else if (ln && !ev) {

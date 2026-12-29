@@ -1,7 +1,11 @@
 """Each Settings section saves its own settings and nothing else."""
 
+from datetime import date
+
+import pytest
+
 import settings as settings_mod
-from settingsform import LABELS, OWNS, RETIRED, SECTIONS, capacity_changes, converted, fast_rate_changed, parse, reprices
+from settingsform import BadPlan, LABELS, OWNS, RETIRED, SECTIONS, capacity_changes, converted, fast_rate_changed, parse, reprices
 
 WAS = dict(settings_mod.DEFAULTS)
 
@@ -304,3 +308,63 @@ def test_tire_limits_are_typed_in_bar_on_a_metric_install_and_kept_in_psi():
 def test_saving_the_routing_table_marks_every_channel_on_it_as_chosen():
     got = parse("alerts", {"routes_shown": "1"}, {**WAS, "alert_routed": ["telegram"]}, channels=("discord", "webhook"), kinds={"parked": "Parked"})
     assert got["alert_routed"] == ["discord", "telegram", "webhook"], "a channel whose boxes were all left unticked still counts as chosen"
+
+
+NEW_RATE = {"plan": "", "from0": "", "off0": "", "part0": "", "peak0": "", "sd0": "all"}
+
+
+def test_one_price_alone_is_a_flat_plan_from_today():
+    """Reported 2026-12-27: electricity prices would not save. One price, or no date, was
+    dropped and the page still said Saved."""
+    import cost
+
+    got = parse("money", {**NEW_RATE, "off0": "0.30512"}, WAS, today=date(2026, 12, 27))["rate_plan"]
+    assert got == cost.compile_rows("Home", [{"from": "2026-12-27", "off_peak": 0.30512, "part_peak": 0.30512, "peak": 0.30512}], [])
+    three = parse("money", {**NEW_RATE, "off0": "0.3", "part0": "0.4", "peak0": "0.5"}, WAS, today=date(2026, 12, 27))["rate_plan"]
+    assert [p["price"] for p in three["versions"][0]["periods"]] == [0.3, 0.4, 0.5] and three["versions"][0]["from"] == "2026-12-27"
+    assert "rate_plan" not in parse("money", {**NEW_RATE, "from0": "2026-01-01"}, WAS), "a date alone adds nothing"
+    free = parse("money", {**NEW_RATE, "off0": "0", "peak0": "0.25", "sp0": "peak", "ss0": "16", "se0": "21"}, WAS, today=date(2026, 12, 28))["rate_plan"]
+    assert [p["price"] for p in free["versions"][0]["periods"]] == [0.0, 0.0, 0.25] and cost.valid_plan(free), "free off-peak hours are a price (#57)"
+    later = parse(
+        "money", {"from0": "2026-01-01", "off0": "0.3", "part0": "0.4", "peak0": "0.5", "from1": "", "off1": "0.35", "part1": "", "peak1": ""}, dict(WAS, rate_plan=three), today=date(2026, 12, 27)
+    )
+    assert [v["from"] for v in later["rate_plan"]["versions"]] == ["2026-01-01", "2026-12-27"], "a price change with no date starts today"
+
+
+def test_a_saved_price_edited_with_blanks_is_saved_not_dropped():
+    was = dict(WAS, rate_plan=parse("money", {**NEW_RATE, "off0": "0.3", "part0": "0.4", "peak0": "0.5"}, WAS, today=date(2026, 6, 1))["rate_plan"])
+    peak = {"sp0": "peak", "ss0": "16", "se0": "21", "sd0": "all"}
+    got = parse("money", {**NEW_RATE, **peak, "off0": "0", "peak0": "0.25"}, was, today=date(2026, 12, 28))["rate_plan"]
+    assert got["versions"][0]["from"] == "2026-06-01", "its own date, not today"
+    assert {p["key"]: p["price"] for p in got["versions"][0]["periods"]} == {"off_peak": 0.0, "part_peak": 0.0, "peak": 0.25}
+    with pytest.raises(BadPlan, match="peak price"):
+        parse("money", {**NEW_RATE, **peak, "off0": "0.2"}, was, today=date(2026, 12, 28))
+
+
+@pytest.mark.parametrize(
+    "typed,said",
+    [
+        ({"peak0": "0.5"}, "off-peak price"),
+        ({"off0": "31"}, "like 0.31"),
+        ({"off0": "abc"}, "like 0.31"),
+        ({"plan": "My plan"}, "Add a price first"),
+        ({"sp0": "peak", "ss0": "16", "se0": "21"}, "Add a price first"),
+        ({"off0": "0.3", "sp0": "peak", "ss0": "16", "se0": "21"}, "Add the peak price"),
+        ({"off0": "0.3", "peak0": "0.5", "sp0": "peak", "ss0": "16", "se0": ""}, "both its hours"),
+        ({"off0": "0.3", "peak0": "0.5", "sp0": "peak", "ss0": "16", "se0": "16"}, "same hour"),
+        ({"off0": "0.3", "peak0": "0.5", "sp0": "bogus", "ss0": "16", "se0": "21"}, "could not be read"),
+        ({"off0": "0.3", "peak0": "0.5", "sp0": "peak", "ss0": "25", "se0": "21"}, "could not be read"),
+    ],
+)
+def test_prices_that_make_no_plan_say_what_is_missing(typed, said):
+    with pytest.raises(BadPlan, match=said):
+        parse("money", {**NEW_RATE, **typed}, WAS)
+
+
+def test_a_rule_past_midnight_covers_both_halves():
+    import cost
+
+    typed = {**NEW_RATE, "off0": "0.1", "part0": "0.2", "peak0": "0.5", "sp0": "part_peak", "ss0": "23", "se0": "7"}
+    row = parse("money", typed, WAS)["rate_plan"]["versions"][0]["weekday"][0]
+    part = cost.ROLES.index("part_peak")
+    assert [h for h in range(24) if row[h] == part] == [0, 1, 2, 3, 4, 5, 6, 23]

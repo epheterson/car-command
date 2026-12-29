@@ -37,9 +37,9 @@ h2 .win { display:inline-flex; gap:12px; } h2 .win a { color:var(--muted); text-
 .fig .l { font-size:12px; letter-spacing:.12em; text-transform:uppercase; color:var(--muted); margin-top:6px; }
 .where { margin:0; }
 .ribbon { display:flex; height:22px; border-radius:6px; overflow:hidden; background:var(--rule); }
-.seg { display:block; height:100%; } .seg.sleeping { background:var(--sleeping); } .seg.idle { background:var(--idle); } .seg.caron { background:var(--caron); } .seg.driving { background:var(--driving); } .seg.charging { background:var(--charging); } .seg.unknown { background:transparent; }
+.seg { display:block; height:100%; } .seg.sleeping { background:var(--sleeping); } .seg.idle { background:var(--idle); } .seg.caron { background:var(--caron); } .seg.driving { background:var(--driving); } .seg.charging { background:var(--charging); } .seg.offline { background:repeating-linear-gradient(45deg, var(--muted) 0 2px, transparent 2px 5px); } .seg.unknown { background:transparent; }
 .legend { font-size:13px; margin:8px 0 0; } .legend .kw { white-space:nowrap; } .key { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 6px 0 14px; vertical-align:middle; }
-.key.sleeping { background:var(--sleeping); } .key.idle { background:var(--idle); } .key.caron { background:var(--caron); } .key.driving { background:var(--driving); } .key.charging { background:var(--charging); }
+.key.sleeping { background:var(--sleeping); } .key.idle { background:var(--idle); } .key.caron { background:var(--caron); } .key.driving { background:var(--driving); } .key.charging { background:var(--charging); } .key.offline { background:repeating-linear-gradient(45deg, var(--muted) 0 2px, transparent 2px 5px); }
 .spark { width:100%; height:80px; display:block; background:var(--panel); border:1px solid var(--rule); border-radius:6px; }
 .spark polyline { fill:none; stroke:var(--gold); stroke-width:2; vector-effect:non-scaling-stroke; }
 .two { display:grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap:28px; } .two > * { min-width:0; overflow-x:auto; }
@@ -746,6 +746,7 @@ details[open] > .sheet.up { transform-origin:bottom right; }
 .k-charge .row-thumb { background:color-mix(in srgb, var(--charging) 16%, transparent); color:var(--charging); } .k-charge .row-thumb .ic { width:22px; height:22px; stroke-width:1.8; }
 .k-charge .row-thumb.fast { background:var(--charging); color:var(--bg); } .k-charge .row-thumb.fast .ic { fill:currentColor; }  /* a fast charge: the chip solid, the bolt filled */
 .k-charge .row-n b { color:color-mix(in srgb, var(--charging) 78%, var(--ink)); }  /* energy added is the charging colour; a drive's distance stays ink */
+.row-off .row-title, .row-off .row-n b { color:var(--muted); font-weight:500; } .row-off .row-thumb svg { opacity:.5; } .row-off .row-thumb svg.route polyline { stroke-dasharray:3 4; }  /* a stretch with no signal: there, but not a drive */
 .row-title .dot { margin-right:8px; vertical-align:1px; }
 /* the Timeline: a quiet header per day over its rows */
 .tday { display:grid; gap:8px; min-width:0; } .day-h { display:flex; align-items:baseline; justify-content:space-between; gap:var(--s3); margin:0; font-size:var(--t-meta); letter-spacing:.08em; }
@@ -791,15 +792,16 @@ details[open] > .sheet.up { transform-origin:bottom right; }
 .chart-svg .t-extra { fill:var(--ov); }
 .chart-svg .g0 { stop-color:var(--chart-p); stop-opacity:.28; } .chart-svg .g1 { stop-color:var(--chart-p); stop-opacity:.02; }
 .chart-svg .l-primary { fill:none; stroke:var(--chart-p); stroke-width:2.4; stroke-linejoin:round; }
+.chart-svg .said { fill:var(--ov); } .chart-svg .said-p { fill:var(--chart-p); }
 .chart-svg .l-extra { fill:none; stroke:var(--ov); stroke-width:1.6; stroke-linejoin:round; opacity:.9; }
-.chart-svg .bd { opacity:.12; } .chart-svg .bd-driving { fill:var(--driving); } .chart-svg .bd-charging { fill:var(--charging); }
+.chart-svg .bd { opacity:.12; } .chart-svg .bd-driving { fill:var(--driving); } .chart-svg .bd-charging { fill:var(--charging); } .chart-svg .bd-offline { fill:var(--muted); }
 .chart-svg .bd-asleep { fill:var(--sleeping); opacity:.5; } .chart-svg .bd-parked { fill:var(--idle); } .chart-svg .bd-note { fill:var(--ink); opacity:.06; }
 .chart-svg .mk { stroke:var(--muted); stroke-width:1; stroke-dasharray:2 3; opacity:.7; } .chart-svg .mk-t { font-size:10px; }
 .chart-svg .avg { stroke:var(--chart-p); stroke-width:1; stroke-dasharray:5 4; opacity:.8; } .chart-svg .avg-t { font-size:10px; }
 .chart-svg .avg-t, .chart-svg .mk-t { paint-order:stroke; stroke:var(--panel); stroke-width:3px; stroke-linejoin:round; }
 .chart-svg .lane-bg { fill:var(--soft); }
 .chart-svg .ln-asleep { fill:var(--sleeping); } .chart-svg .ln-parked { fill:var(--idle); opacity:.55; } .chart-svg .ln-caron { fill:var(--caron); opacity:.7; }
-.chart-svg .ln-driving { fill:var(--driving); } .chart-svg .ln-charging { fill:var(--charging); } .chart-svg .ln-unknown { fill:none; }
+.chart-svg .ln-driving { fill:var(--driving); } .chart-svg .ln-charging { fill:var(--charging); } .chart-svg .ln-unknown { fill:none; } .chart-svg .hatch { fill:var(--muted); }
 .chart-svg .cross { stroke:var(--ink); stroke-width:1; opacity:.35; }
 .chart-svg .dotl { fill:var(--chart-p); stroke:var(--panel); stroke-width:2.5; }
 .chart-svg .dot2 { fill:var(--panel); stroke:var(--ov); stroke-width:2; }
@@ -810,7 +812,7 @@ details[open] > .sheet.up { transform-origin:bottom right; }
 .chartbox .hv-when { font-size:12px; color:var(--muted); }
 .chartbox .hv-state { display:flex; gap:7px; align-items:baseline; font-weight:600; line-height:1.3; }
 .chartbox .hv-state i { width:8px; height:8px; border-radius:50%; flex:none; transform:translateY(-1px); }
-.chartbox .k-driving { background:var(--driving); } .chartbox .k-charging { background:var(--charging); } .chartbox .k-asleep { background:var(--sleeping); box-shadow:inset 0 0 0 1px var(--idle); } .chartbox .k-parked { background:var(--idle); } .chartbox .k-caron { background:var(--caron); } .chartbox .k-unknown { background:none; box-shadow:inset 0 0 0 1px var(--rule); }
+.chartbox .k-driving { background:var(--driving); } .chartbox .k-charging { background:var(--charging); } .chartbox .k-offline { background:repeating-linear-gradient(45deg, var(--muted) 0 2px, transparent 2px 5px); } .chartbox .k-asleep { background:var(--sleeping); box-shadow:inset 0 0 0 1px var(--idle); } .chartbox .k-parked { background:var(--idle); } .chartbox .k-caron { background:var(--caron); } .chartbox .k-unknown { background:none; box-shadow:inset 0 0 0 1px var(--rule); }
 /* every line's figure as a small table: swatch, name, value, change since the drive or charge began */
 .chartbox .hv-figs { display:grid; grid-template-columns:8px minmax(0, 1fr) auto auto; gap:3px 8px; align-items:baseline; font-variant-numeric:tabular-nums; }
 .chartbox .hv-f { display:contents; }
@@ -894,9 +896,8 @@ html .leaflet-container { background:var(--panel); }  /* over Leaflet's own grey
 .leaflet-container .leaflet-control-container .leaflet-bar { border:1px solid var(--rule); box-shadow:none; }
 .leaflet-container .leaflet-control-container .leaflet-bar a { background:var(--panel); color:var(--ink); border-bottom-color:var(--rule); }
 .leaflet-container .leaflet-control-container .leaflet-bar a:hover { background:var(--bg); }
-.leaflet-container .leaflet-control-container .leaflet-control-attribution { background:color-mix(in srgb, var(--panel) 82%, transparent); color:var(--muted); }
+.leaflet-container .leaflet-control-container .leaflet-control-attribution { background:color-mix(in srgb, var(--panel) 82%, transparent); color:var(--muted); font-size:9px; line-height:1.3; }
 .leaflet-container .leaflet-control-container .leaflet-control-attribution a { color:var(--muted); }
-@media (max-width: 600px) { .leaflet-container .leaflet-control-container .leaflet-control-attribution { font-size:10px; } }
 .leaflet-container.cc-no-tiles { background-color:var(--panel); background-image:linear-gradient(var(--rule) 1px, transparent 1px), linear-gradient(90deg, var(--rule) 1px, transparent 1px); background-size:48px 48px; }  /* no base layer: the card's own colour under a faint survey grid, so an empty box reads as a plain map, not a failed one */
 .cc-off { position:absolute; left:10px; bottom:10px; z-index:800; white-space:nowrap; display:flex; align-items:center; gap:10px; padding:4px 10px; background:var(--panel); border:1px solid var(--rule); border-radius:8px; font-size:12px; color:var(--muted); }  /* a quiet note in the corner: the background is plain, and here is how to add one */
 .cc-off a { color:var(--ink); text-decoration:underline; text-underline-offset:2px; }
@@ -1608,6 +1609,7 @@ input.rows-all:not(:checked) ~ .group-b .swr.later { display:none; }
 .dt-n { flex:none; display:grid; text-align:right; font-variant-numeric:tabular-nums; } .dt-n b { font-weight:600; }
 @media (max-width:860px) { .rt-wrap { grid-template-columns:1fr; } }
 @media (max-width:600px) { .rt, .dt { padding:var(--s3); gap:var(--s2); } .rt-d { display:none; } .rt-s .rt-ld { display:inline; } .pbar .segmented[aria-label="Places"] { margin-left:0; } }
+.chart-svg .ring { fill:var(--panel); stroke:var(--chart-p); stroke-width:1.75; }
 .chart-svg .rug { stroke:var(--muted); stroke-width:1; opacity:.6; } .chart-svg .rug-hi { opacity:1; }
 
 /* Calendar totals (_calsum.html): Driven, Charged and Cost as a switch, each with its figure; the
@@ -1648,7 +1650,7 @@ input.rows-all:not(:checked) ~ .group-b .swr.later { display:none; }
 /* the month's battery line: its average a muted dashed line with no label (the headline gives it),
    charges a filled green band behind the rising steps, drives a faint blue one */
 .calbat .chart-svg .avg { stroke:var(--muted); } .calbat .chart-svg .avg-t { display:none; }
-.calbat .chart-svg .bd-charging { opacity:.3; } .calbat .chart-svg .bd-driving { opacity:.1; }
+.calbat .chart-svg .bd-charging { opacity:.3; } .calbat .chart-svg .bd-driving, .calbat .chart-svg .bd-offline { opacity:.1; }
 .bins td.sub-r { padding-left:var(--s5); color:var(--muted); }
 .sec .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; vertical-align:1px; }
 /* a small month's headline is the measure the switch above shows; the key under the switch */
@@ -1874,7 +1876,6 @@ body:not([data-close="on"]) .drv-maps .trio-r .map { height:240px; }
 .cc-credit .leaflet-bottom.leaflet-right { max-width:100%; }
 .cc-credit .leaflet-control-container .leaflet-control-attribution { max-width:100%; box-sizing:border-box; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
 .cc-credit .leaflet-control-container .leaflet-control-attribution.open { white-space:normal; }
-.map.cc-sat .leaflet-control-attribution { font-size:9px; line-height:1.3; }
 .map.cc-sat .leaflet-control-attribution .sat-x { display:none; }
 .map.cc-sat .leaflet-control-attribution.open .sat-x { display:inline; }
 

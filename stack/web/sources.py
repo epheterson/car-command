@@ -13,6 +13,7 @@ import re
 
 import sealing
 
+LUCID_REGIONS = {"us": "United States", "eu": "Europe", "me": "Middle East", "sa": "Saudi Arabia"}  # lucidmotors' Region values: each has its own servers
 KINDS = {"teslafi": "TeslaFi", "teslamate": "TeslaMate", "lucid": "Lucid", "tesla": "Tesla", "carconnectivity": "CarConnectivity"}
 
 DDL = """

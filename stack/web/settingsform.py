@@ -10,6 +10,7 @@ route brings the form, the settings in force and the alert channels."""
 from __future__ import annotations
 
 import re
+from datetime import date
 from datetime import time as dtime
 
 import charge_hold
@@ -127,7 +128,7 @@ def converted(st: dict) -> dict[str, str]:
     }
 
 
-def parse(section: str, form, was: dict, channels=(), kinds=()) -> dict:
+def parse(section: str, form, was: dict, channels=(), kinds=(), today: date | None = None) -> dict:
     """The stored values this section's form sets. `form` is the posted form, `was` the
     settings in force, `channels` the alert channels set up, `kinds` the alert kinds."""
     if section not in OWNS:
@@ -143,7 +144,7 @@ def parse(section: str, form, was: dict, channels=(), kinds=()) -> dict:
         return on_page(field) and (form.get(field) or "").strip() != shown.get(field)
 
     if section == "money":
-        plan = money_plan(form, was.get("rate_plan"))
+        plan = money_plan(form, was.get("rate_plan"), today)
         if plan is not None:
             out["rate_plan"] = plan
         for key in FAST_KEYS:
@@ -283,25 +284,72 @@ def _indexes(form, prefix: str) -> list[int]:
     return sorted(out)
 
 
-def money_plan(form, was: dict | None) -> dict | None:
+class BadPlan(ValueError):
+    """Prices or hours typed into the Money form that make no plan; the message says what is missing."""
+
+
+def _split_midnight(rows: list[dict]) -> list[dict]:
+    """Rules as typed, one that runs past midnight (23 to 7) as its two halves: a rule covers one day's hours."""
+    out = []
+    for r in rows:
+        start, end = number(r["start"]), number(r["end"])
+        if start is not None and end is not None and start > end:
+            out += [{**r, "end": "24"}, {**r, "start": "0"}] if end > 0 else [{**r, "end": "24"}]
+        else:
+            out.append(r)
+    return out
+
+
+def _rate(row: dict, period_used: set[str], since: str) -> dict:
+    """A row of prices, as typed: no date means from `since` (today for a new row, its own date for a
+    saved one), and one price alone is a flat rate. A row with no price is none. Anything else
+    unfinished is a BadPlan, never dropped behind a "Saved."."""
+    row = {k: v.strip() for k, v in row.items()}
+    if not any(row[k] for k in cost.ROLES):
+        return row  # only a date, or nothing: no row
+    for k in cost.ROLES:
+        if row[k] and bounded(row[k], 0.0, 9.999) is None:
+            raise BadPlan(f"{cost.PERIODS[k]} is a price per kWh, like 0.31.")
+    if not row["off_peak"]:
+        raise BadPlan("Add the off-peak price. For one flat price, fill in only that.")
+    for k in ("part_peak", "peak"):
+        if not row[k] and k in period_used:
+            raise BadPlan(f"Add the {cost.PERIODS[k].lower()} price: one of your hours uses it.")
+        row[k] = row[k] or row["off_peak"]
+    row["from"] = row["from"] or since
+    return row
+
+
+def money_plan(form, was: dict | None, today: date | None = None) -> dict | None:
     """The home plan the Money form describes, or None to keep the saved one.
 
     The rows editor (a plan that fits it, or no plan yet) sends dated rate rows and schedule
     rows, which compile to a manual plan; a blank rate table keeps the saved plan. A row or
-    rule ticked Remove (del{n}, sdel{n}) is left out, as a blanked date or hour always was. A plan
+    rule ticked Remove (del{n}, sdel{n}) is left out, as is a row with no prices; the others
+    fill in what a flat rate leaves blank, or say what is missing (_rate). A plan
     shown as a grid sends a price per version and period instead (pv{version}_{period}).
     The name is the label on every cost, so a rename alone is saved too."""
     name = (form.get("plan") or "").strip()[:40] if "plan" in form else None
     if "from0" in form:
-        rows = [
-            {"from": form.get(f"from{i}", ""), "off_peak": form.get(f"off{i}", ""), "part_peak": form.get(f"part{i}", ""), "peak": form.get(f"peak{i}", "")}
-            for i in _indexes(form, "from")
-            if form.get(f"del{i}") != "on"
-        ]
+        shown = _indexes(form, "sp")
+        ruled = [i for i in shown if form.get(f"sdel{i}") != "on" and (form.get(f"ss{i}") or form.get(f"se{i}") or form.get(f"sp{i}") not in (None, "", "off_peak"))]
+        if any(not form.get(f"{k}{i}") for i in ruled for k in ("sp", "ss", "se")):
+            raise BadPlan("A rule needs its price and both its hours.")
+        if any(form.get(f"ss{i}") == form.get(f"se{i}") for i in ruled):
+            raise BadPlan("A rule's From and To are the same hour.")
+        dates = [r["from"] for r in cost.plan_rows(was)[0]]
+        used = {form.get(f"sp{r}") for r in ruled}
+        rows = []
+        for i in _indexes(form, "from"):
+            if form.get(f"del{i}") == "on":
+                continue
+            row = {"from": form.get(f"from{i}", ""), "off_peak": form.get(f"off{i}", ""), "part_peak": form.get(f"part{i}", ""), "peak": form.get(f"peak{i}", "")}
+            rows.append(_rate(row, used, dates[i] if i < len(dates) else (today or date.today()).isoformat()))
         rates = settings_mod.parse_rate_rows(rows)
+        if not rates and not was and (name or ruled):
+            raise BadPlan("Add a price first: a plan needs at least one.")
         if rates:
-            shown = _indexes(form, "sp")
-            sched_rows = [
+            rules = [
                 {
                     "period": form.get(f"sp{i}"),
                     "days": form.get(f"sd{i}"),
@@ -309,11 +357,13 @@ def money_plan(form, was: dict | None) -> dict | None:
                     "end": form.get(f"se{i}"),
                     "months": [m for m in range(1, 13) if form.get(f"sm{i}_{m}") == "on"],
                 }
-                for i in shown
-                if form.get(f"sdel{i}") != "on"
+                for i in ruled
             ]
+            rules = _split_midnight(rules)
             # rules on the page, even all of them removed, are the schedule; none on the page keeps the saved one
-            schedule = cost.clean_schedule(sched_rows) if shown else cost.plan_rows(was)[1]
+            schedule = cost.clean_schedule(rules) if shown else cost.plan_rows(was)[1]
+            if shown and len(schedule) < len(rules):
+                raise BadPlan("A rule's price, days or hours could not be read.")
             plan = cost.compile_rows(name or (was or {}).get("name") or "Home", rates, schedule, utility=(was or {}).get("utility"))
             return None if plan == was else plan
     if not was:

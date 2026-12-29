@@ -83,6 +83,16 @@ def test_the_add_page_starts_where_it_was_asked_or_among_the_places(placed, clie
     assert r.status_code == 200 and 'name="lat" value="39.81"' in r.text and 'action="/places/new"' in r.text and "Merge with" not in r.text
     r = client.get("/places/new")
     assert 'name="lat" value="39.8"' in r.text, "no car position: the first named place"
+    assert "Tap the map to move the pin." in r.text and 'map.on("click"' in r.text
+    assert 'map.on("click"' not in client.get("/places/5").text, "a saved place moves by its pin, never by a stray tap"
+
+
+def test_a_first_place_can_be_added_with_no_car_position(placed, client, monkeypatch):  # noqa: F811
+    """Reported 2026-12-27: home and work would not save. Add waits for a pin, and no tap set one."""
+    monkeypatch.setattr(placed, "places_detail", lambda: [])
+    r = client.get("/places/new").text
+    assert 'name="lat" value=""' in r and "Tap the map to put the pin." in r and 'map.on("click"' in r
+    assert 'href="/settings/maps">Turn on streets</a>' in r, "no streets to tap on until they are on"
 
 
 @pytest.mark.parametrize("path,form", [("/places/5/edit", {"name": "Bravo"}), ("/places/5/merge", {"other": "6"}), ("/places/5/delete", {})])

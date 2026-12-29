@@ -20,11 +20,11 @@
   <div class="cal-head">{% set daynames = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'] %}{% for i in range(7) %}<span>{{ daynames[(i + (week_start or 0)) % 7] }}</span>{% endfor %}{% if not car.garage %}<span class="cal-key">{% call i.info('A day') %}Distance; drives · {{ u.econ }} (dark when 10% off the month's) · cost to drive; ⚡ kWh charged · its cost; the outside temperature at its drives.{% endcall %}</span>{% endif %}</div>
   {% set today = now.date() %}{% set mwh = month.wh_per_mi if month else none %}
   {% for week in weeks %}<div class="cal-week{% if week[0].date > today %} fut{% endif %}">{% for c in week %}
-    <a class="cal-day{% if c.other %} other{% endif %}{% if c.drives or c.charges %} busy{% endif %}" href="{{ root }}/day?date={{ c.date.isoformat() }}{% if q %}&vin={{ car.vin }}{% endif %}" style="--heat:{{ (c.miles / max_miles) if max_miles else 0 }}">
+    <a class="cal-day{% if c.other %} other{% endif %}{% if c.miles or c.drives or c.charges %} busy{% endif %}" href="{{ root }}/day?date={{ c.date.isoformat() }}{% if q %}&vin={{ car.vin }}{% endif %}" style="--heat:{{ (c.miles / max_miles) if max_miles else 0 }}">
       {% set dt = (day_temps or {}).get(c.date) if not c.other else none %}<span class="d">{{ c.date.day }}{% if dt is not none and not car.garage %}<span class="xt">{{ dt|temp }}°</span>{% endif %}</span>
-      {% if car.garage %}{% for vin, k in c.cars.items() %}<span class="carline"><span class="dot c{{ colors.get(vin, 0) }}"></span>{{ names.get(vin, vin) }} {% if k.drives %}{{ k.miles|dist }} {{ u.dist }}{% endif %}{% if k.charges and k.kwh >= 1 %} ⚡{{ k.kwh|num }}{% endif %}</span>{% endfor %}
-      {% else %}{% set dr = (day_rows or {}).get(c.date) if not c.other else none %}{% if c.drives %}<span class="mi{% if c.miles >= 100 %} long{% endif %}">{{ c.miles|dist }} {{ u.dist }}</span>
-      <span class="sub" title="{{ c.drives }} drive{{ 's' if c.drives != 1 }}{% if dr and dr.wh_per_mi %}, {{ dr.wh_per_mi|econ }} {{ u.econ }}{% endif %}{% if dr and dr.drive_cost %}, {{ cur }}{{ dr.drive_cost|num(2) }} to drive{% endif %}">{{ c.drives }} drive{{ 's' if c.drives != 1 }}{% if dr and dr.wh_per_mi %}<span class="xw{% if mwh and (dr.wh_per_mi - mwh)|abs > mwh * 0.1 %} odd{% endif %}"> · {{ dr.wh_per_mi|econ }}</span>{% endif %}{% if dr and dr.drive_cost %}<span class="xc"> · {{ est(dr.drive_cost_estimate, 'at a home rate partly priced at the regional average') }}{{ cur }}{{ dr.drive_cost|num(2) }}</span>{% endif %}</span>{% endif %}
+      {% if car.garage %}{% for vin, k in c.cars.items() %}<span class="carline"><span class="dot c{{ colors.get(vin, 0) }}"></span>{{ names.get(vin, vin) }} {% if k.miles or k.drives %}{{ k.miles|dist }} {{ u.dist }}{% endif %}{% if k.charges and k.kwh >= 1 %} ⚡{{ k.kwh|num }}{% endif %}</span>{% endfor %}
+      {% else %}{% set dr = (day_rows or {}).get(c.date) if not c.other else none %}{% if c.miles or c.drives %}<span class="mi{% if c.miles >= 100 %} long{% endif %}">{{ c.miles|dist }} {{ u.dist }}</span>
+      {% if c.drives %}<span class="sub" title="{{ c.drives }} drive{{ 's' if c.drives != 1 }}{% if dr and dr.wh_per_mi %}, {{ dr.wh_per_mi|econ }} {{ u.econ }}{% endif %}{% if dr and dr.drive_cost %}, {{ cur }}{{ dr.drive_cost|num(2) }} to drive{% endif %}">{{ c.drives }} drive{{ 's' if c.drives != 1 }}{% if dr and dr.wh_per_mi %}<span class="xw{% if mwh and (dr.wh_per_mi - mwh)|abs > mwh * 0.1 %} odd{% endif %}"> · {{ dr.wh_per_mi|econ }}</span>{% endif %}{% if dr and dr.drive_cost %}<span class="xc"> · {{ est(dr.drive_cost_estimate, 'at a home rate partly priced at the regional average') }}{{ cur }}{{ dr.drive_cost|num(2) }}</span>{% endif %}</span>{% endif %}{% endif %}
       {% if c.charges and c.kwh >= 1 %}<span class="kwh" title="{{ c.kwh|num(1) }} kWh charged{% if dr and dr.cost %}, {{ cur }}{{ dr.cost|num(2) }}{% endif %}">⚡{{ c.kwh|num }}<span class="xu"> kWh</span>{% if dr and dr.cost %}<span class="xc"> · {{ cur }}{{ dr.cost|num(2) }}</span>{% endif %}</span>{% endif %}{% endif %}
     </a>{% endfor %}</div>{% endfor %}
 </section>
@@ -69,7 +69,7 @@ document.addEventListener("DOMContentLoaded", function () {
   var map = CCMap.base("map", { zoomSnap: 0.25 });  // a quarter step, so the month's routes fill the map
   fetch("{{ root }}/api/month-routes?month={{ window.ym }}&vin={{ car.vin }}").then(function (r) { return r.json(); }).then(function (routes) {
     var all = [];
-    routes.forEach(function (r) { CCMap.route(map, r.pts, CCMap.palette[r.c], 3); all = all.concat(r.pts); });
+    routes.forEach(function (r) { CCMap.route(map, r.pts, CCMap.palette[r.c], 3, r.off); all = all.concat(r.pts); });
     var pins = {{ (charge_pins or [])|tojson }};
     pins.forEach(function (p) {
       CCMap.charge(map, p)

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% import "_parts.html" as parts %}
 {% block title %}Drives · Car Command{% endblock %}
-{% macro drow(d, grouped) %}{% set r = as_drive(d) %}{% set rp = day_row(r, cur) %}{{ parts.row(root ~ '/drives/' ~ d.id ~ q, d.start_date|local('%-I:%M %p') if grouped else d.start_date|when, rp.title, rp.pills + (['by hand'] if d.get('by_hand') else []) + (['no signal'] if d.get('no_signal') else []) + ([d.tag] if d.get('tag') else []), rp.big, rp.sub, '', colors.get(d.vin, 0) if car.garage else none, none, [d.get('from_ref'), d.get('to_ref')], 'drive') }}{% endmacro %}
+{% macro drow(d, grouped) %}{% set r = as_drive(d) %}{% set rp = day_row(r, cur) %}{{ parts.row(root ~ '/drives/' ~ d.id ~ q, d.start_date|local('%-I:%M %p') if grouped else d.start_date|when, rp.title, rp.pills + (['by hand'] if d.get('by_hand') else []) + (['until ' ~ d.destination_date|local('%-I:%M %p' if d.destination_date|local('%F') == d.start_date|local('%F') else '%a %-I:%M %p')] if d.get('no_signal') and d.destination_date else []) + ([d.tag] if d.get('tag') else []), rp.big, rp.sub, '', colors.get(d.vin, 0) if car.garage else none, none, [d.get('from_ref'), d.get('to_ref')], 'drive', offline=d.get('no_signal')) }}{% endmacro %}
 {% block body %}
 {% set dq = ('&vin=' ~ car.vin) if q else '' %}{% set raw = (flt or {}).get('raw', {}) %}
 {% set nflt = [raw.get('at'), raw.get('dest'), raw.get('min'), raw.get('q')]|select|list|length %}

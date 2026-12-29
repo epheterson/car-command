@@ -58,9 +58,12 @@ def visit_list(arrivals: list[tuple], place: dict, places: list[dict], tz, vin: 
     not of drives. `arrivals` as stays() takes them; `vin`: only that car's stops."""
     index = PlaceIndex(places)
     stops = sorted(
-        (arrived, left, v)
-        for v, lat, lon, arrived, left in arrivals
-        if lat is not None and lon is not None and (vin is None or v == vin) and (p := place_for(lat, lon, index)) and p["id"] == place["id"]
+        (
+            (arrived, left, v)
+            for v, lat, lon, arrived, left in arrivals
+            if lat is not None and lon is not None and (vin is None or v == vin) and (p := place_for(lat, lon, index)) and p["id"] == place["id"]
+        ),
+        key=lambda s: s[0],  # two can arrive at one moment, and a stop with no departure has nothing to compare
     )
     out: list[dict] = []
     for arrived, left, v in stops:

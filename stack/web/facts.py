@@ -21,6 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 
 import billed
+import chargers
 import lucidfields
 import lucidrecords
 import driveedits
@@ -160,16 +161,28 @@ CREATE TABLE IF NOT EXISTS cc_charge_meter (
 -- before each restart, and kwh their sum, the charge's whole energy.
 ALTER TABLE cc_charge_meter ADD COLUMN IF NOT EXISTS last DOUBLE PRECISION;
 ALTER TABLE cc_charge_meter ADD COLUMN IF NOT EXISTS carried DOUBLE PRECISION NOT NULL DEFAULT 0;
-"""
+""" + chargers.DDL
+
+
+# A drive whose signal was lost and that ended where the car was next heard (cc_early_ends): the levels and range at its
+# end are still those of the last reading, so its missed miles would cost nothing. They are taken at the rate of the
+# miles before, and never below the next real reading, which has the hours parked in it too.
+LOST_END = "LEFT JOIN cc_early_ends ee ON ee.trip_id = t.id AND ee.new_end = t.destination_date AND ee.old_odometer > t.start_odometer"
+
+
+def _at_end(was: str, now: str, after: str) -> str:
+    ran = "(t.destination_odometer - t.start_odometer) / (ee.old_odometer - t.start_odometer)"
+    return f"CASE WHEN ee.trip_id IS NULL OR ({was} >= {now}) IS NOT TRUE THEN {now} ELSE GREATEST({was} - ({was} - {now}) * {ran}, CASE WHEN {after} <= {now} THEN {after} END) END"
 
 
 def fill_trip_facts(conn, vin: str) -> int:
     """Battery level at the start and end of every finished trip that has no facts yet. One statement."""
     cur = conn.execute(
-        """
+        f"""
         INSERT INTO cc_trip_facts (trip_id, level_start, level_end, temp_f, range_start, range_end)
-        SELECT t.id, ls.level, le.level, tp.outside_temperature, rs.range, re.range
+        SELECT t.id, ls.level, {_at_end("ls.level", "le.level", "la.level")}, tp.outside_temperature, rs.range, {_at_end("rs.range", "re.range", "ra.range")}
         FROM trips t
+        {LOST_END}
         -- Resolved here rather than inside each lateral: see RATED_MILE_SOURCE for what
         -- the planner does when the drive id is only known inside one.
         LEFT JOIN drives dv ON dv.vin = t.vin
@@ -182,6 +195,10 @@ def fill_trip_facts(conn, vin: str) -> int:
                            WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date <= t.start_date ORDER BY l.first_date DESC LIMIT 1) ls ON TRUE
         LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l
                            WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date <= t.destination_date ORDER BY l.first_date DESC LIMIT 1) le ON TRUE
+        LEFT JOIN LATERAL (SELECT r.range FROM drive_ranges r
+                           WHERE ee.trip_id IS NOT NULL AND r.drive_id = dv.id AND r.first_date > t.destination_date ORDER BY r.first_date LIMIT 1) ra ON TRUE
+        LEFT JOIN LATERAL (SELECT l.level FROM drive_levels l
+                           WHERE ee.trip_id IS NOT NULL AND (l.level <= 100.5) IS NOT FALSE AND l.drive_id = dv.id AND l.first_date > t.destination_date ORDER BY l.first_date LIMIT 1) la ON TRUE
         LEFT JOIN LATERAL (SELECT o.outside_temperature FROM outside_temperatures o
                            WHERE o.vin = t.vin AND o.first_date <= t.start_date AND o.last_date >= t.start_date - interval '6 hours'
                            ORDER BY o.first_date DESC LIMIT 1) tp ON TRUE
@@ -613,7 +630,7 @@ def fill_recent_facts(conn, vin: str, tz=None, drive_filter: str = "") -> dict |
 # (None). The first that prices it wins, in PRICERS order: what was paid, typed in with
 # the charge; what the network billed; the place's own price; the home plan; the
 # fast-charging rate away from home; the regional average for a home charge no plan
-# covers. A charge none of them prices is stored with no cost.
+# covers. Ahead of that rate, the price paid at the same charger last time. A charge none of them prices is stored with no cost.
 
 
 @dataclass
@@ -647,7 +664,7 @@ class Charge:
 @dataclass
 class Priced:
     cost: float
-    source: str  # 'billed', 'hand', 'place', 'plan', 'dc' or 'average', stored as cost_source
+    source: str  # 'billed', 'hand', 'place', 'plan', 'charger', 'dc' or 'average', stored as cost_source
     label: str  # stored as plan: the plan's name, "DC at 0.48/kWh", "Illinois average"
     roles: dict | None = None  # kWh by role (off_peak, part_peak, peak), plan only
     split: dict | None = None  # kWh by the plan's own period keys, plan only
@@ -755,6 +772,15 @@ def price_ea(c: Charge) -> Priced | None:
     return Priced(0.0, "place", f"{plan['name']}, free at Electrify America")
 
 
+def price_charger(c: Charge) -> Priced | None:
+    """A fast charge at a charger whose price is known from the total typed there last time
+    (chargers.learn): an estimate, as a station's price can change or follow the hour."""
+    known = c.session.get("charger_rate")
+    if not known or c.home or c.kwh <= 0:
+        return None
+    return Priced(c.kwh * known[0], "charger", chargers.label(*known, c.tz))
+
+
 def price_dc(c: Charge) -> Priced | None:
     """A fast charge away from home, at the per-kWh price on Settings, plus a per-minute
     rate where the network bills by time: a rate you know you paid. A Supercharger (where
@@ -798,7 +824,7 @@ def price_average(c: Charge) -> Priced | None:
     return Priced(c.paid_kwh * got["value"], "average", f"{got['name']} average", rate_month=got["month"]) if got else None
 
 
-PRICERS = (price_hand, price_billed, price_place, price_ea, price_plan, price_dc, price_average)
+PRICERS = (price_hand, price_billed, price_place, price_ea, price_plan, price_charger, price_dc, price_average)
 
 
 def charge_facts(
@@ -936,6 +962,7 @@ def fill_charge_facts(
     sc_per_min: float | None = None,
     place_of=None,
     fee_rules=None,
+    charger_of=None,
 ) -> int:
     """Energy and cost for finished charges that have no facts yet: one query for the
     sessions, one for their power intervals.
@@ -1042,6 +1069,7 @@ def fill_charge_facts(
         )
         for s in sessions
     ]
+    chargers.learn(conn, vin, sessions, charger_of)
     lo, hi = sessions[0]["session_start_date"], max(s["session_end_date"] for s in sessions)
     rows = conn.execute("SELECT first_date, last_date, power FROM charging_powers WHERE vin = %s AND last_date >= %s AND first_date <= %s ORDER BY first_date", (vin, lo, hi)).fetchall()
     powers = [tuple(r.values()) if isinstance(r, dict) else tuple(r) for r in rows]
@@ -1259,7 +1287,8 @@ def drop_orphans(conn) -> None:
 # or a different end: before rebuilds dropped the facts of a session whose end moved
 # (history.moved_ends), a drive first written mid-drive kept its levels from that moment.
 STALE_TRIPS_SQL = """
-        WITH page AS (SELECT t.id FROM trips t WHERE t.vin = %s AND t.start_date >= %s AND t.id > %s AND t.destination_date IS NOT NULL ORDER BY t.id LIMIT %s)
+        WITH page AS (SELECT t.id FROM trips t WHERE t.vin = %s AND t.start_date >= %s AND t.id > %s AND t.destination_date IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM cc_early_ends ee WHERE ee.trip_id = t.id AND ee.new_end = t.destination_date AND ee.old_odometer > t.start_odometer) ORDER BY t.id LIMIT %s)  -- a lost end's are worked out, not read
         SELECT t.id, t.start_date, t.destination_odometer - t.start_odometer AS miles,
                f.level_start, f.level_end, f.range_start, f.range_end,
                ls.level AS now_level_start, le.level AS now_level_end, rs.range AS now_range_start, re.range AS now_range_end
@@ -1386,12 +1415,15 @@ def fill_facts(
     place_of=None,
     drive_filter: str = "",
     fee_rules=None,
+    charger_of=None,
 ) -> tuple[int, int]:
     drop_orphans(conn)
     trips = fill_trip_facts(conn, vin)
     heal_split_charges(conn, vin)
     fill_charge_regions(conn, vin)
-    charges = fill_charge_facts(conn, vin, tz, is_home, dc_price=dc_price, dc_per_min=dc_per_min, averages=averages, sc_price=sc_price, sc_per_min=sc_per_min, place_of=place_of, fee_rules=fee_rules)
+    charges = fill_charge_facts(
+        conn, vin, tz, is_home, dc_price=dc_price, dc_per_min=dc_per_min, averages=averages, sc_price=sc_price, sc_per_min=sc_per_min, place_of=place_of, fee_rules=fee_rules, charger_of=charger_of
+    )
     row = conn.execute(
         """SELECT updated_at > now() - interval '1 day' AS all_time,
                   years_updated_at > now() - interval '1 day' AS years,

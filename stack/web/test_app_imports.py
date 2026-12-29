@@ -251,7 +251,7 @@ def test_detail_templates_render_with_plausible_rows():
     unpriced = env.get_template("charge.html").render(
         **base, session=dict(session, cost=None, charging_type="DC", at_home=False), stats=cstats, chart=cchart, hidden=False, samples=[], every=1, readings=0
     )
-    assert '/settings/money#dc_price">no price · add price</a>' in unpriced, "a fast charge with no price leads to the field that sets one"
+    assert 'href="#paid">no price · add what you paid</a>' in unpriced, "a fast charge with no price leads to the field that sets one"
     html = env.get_template("charge.html").render(**base, session=dict(session, by_hand=False, kwh_estimated=True), stats=cstats, chart=cchart, hidden=False, samples=[], every=1, readings=0)
     assert "≈47.0" in html and "nothing measured this charge" in html, "a charge made from readings says its energy is an estimate"
     html = env.get_template("charge.html").render(
@@ -694,7 +694,7 @@ def test_detail_templates_render_with_plausible_rows():
                 "climate_h": 0.1,
                 "battery_used": 10.0,
             },
-            "routes": [[[40.71, -74.00], [40.76, -73.99]]],
+            "routes": [{"pts": [[40.71, -74.00], [40.76, -73.99]], "off": False}],
             "chart": {
                 "t0": 0,
                 "t1": 86400,
@@ -813,6 +813,8 @@ def test_detail_templates_render_with_plausible_rows():
     assert '<td class="r">≈$24</td>' in html and '<td class="r st-v">$32</td>' in html, "the estimate marked; a whole saving plain"
     assert 'title="Nothing to compare: 2 with no petrol price for where and when"><span class="st-nil">—</span>' in html, "a blank saving says why"
     assert '<td class="r st-v part" title="3 of 5 charges compared: 2 with no petrol price for where and when">$32</td>' in html, "a partial All is marked and says which"
+    free = {"periods": [{"key": "off_peak", "label": "Off-peak", "kwh": 40.0, "share": 1.0, "rate": 0.0, "cost": 0.0}], "off_peak_share": 1.0, "excess": None, "peak_multiple": None}
+    assert '<td class="r">$0.00</td>\n      <td class="r">$0.00</td>' in env.get_template("charging.html").render(**garage, s=dict(summary, tou=free), days=90), "a free period shows its price"
     waiting = env.get_template("charging.html").render(**garage, s=dict(summary, saved_ready=False), days=90)
     assert waiting.count('title="Worked out in the background; here in a few minutes"') == 3 and "$32" not in waiting.split("<tfoot>")[0].split('class="sites"')[1]
     assert "Most energy" in html and "Most used" not in html, "the tile ranks places by kWh"
@@ -1772,9 +1774,9 @@ def test_single_car_now_leads_with_state_and_lists_rows():
     assert "no drives today" not in quiet and "no charge today" not in quiet and "No drives yet" in quiet, "a day with nothing says nothing"
     # a parked car with drives today: the car close up, and beside it a second map of the day's drives
     here = dict(car, lat=39.78, lon=-89.65)
-    pathed = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[[[39.7, -89.6], [39.78, -89.65]]], path_kind="today"), today={"drives": 2, "miles": 9.0})
-    assert 'id="map-day"' in pathed and "[[[39.7, -89.6], [39.78, -89.65]]]" in pathed and "Today · 2 drives · 9 mi" in pathed
-    last = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[[[39.7, -89.6], [39.78, -89.65]]], path_kind="last"), today=None)
+    pathed = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[{"pts": [[39.7, -89.6], [39.78, -89.65]], "off": False}], path_kind="today"), today={"drives": 2, "miles": 9.0})
+    assert 'id="map-day"' in pathed and "[[39.7, -89.6], [39.78, -89.65]]" in pathed and "Today · 2 drives · 9 mi" in pathed
+    last = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[{"pts": [[39.7, -89.6], [39.78, -89.65]], "off": False}], path_kind="last"), today=None)
     assert "<figcaption>Last drive" in last
     still = env.get_template("now.html").render(**dict(ctx, car=here, day_path=[]), today=None)
     assert 'id="map"' in still and 'id="map-day"' not in still and 'class="maps2 one"' in still, "no route, one map"
@@ -1791,11 +1793,11 @@ def test_single_car_now_leads_with_state_and_lists_rows():
     assert ".maps2 { grid-template-columns:1fr; }" in css and ".fts > .ft:last-child:nth-child(odd) { grid-column:1 / -1; }" in css, "a phone stacks the maps; an odd last tile spans its row"
     import re
 
-    # out of reach: a driving car reads No signal since the last reading, the dot is grey, and no "driving now"
+    # out of reach: a driving car reads Offline since the last reading, the dot is grey, and no "driving now"
     gone = dict(car, status="Driving", offline=True, last_seen=t0 - timedelta(minutes=80))
     out = env.get_template("now.html").render(**dict(ctx, car=gone, win="24h"), today={"drives": 1, "miles": 3.1})
-    assert 'class="state offline"' in out and "<i></i>No signal" in out and re.search(r"since [^<]*\d{1,2}:\d\d", out)
-    assert "driving now" not in out and "<i></i>Driving" not in out and "<title>Alpha · No signal" in out
+    assert 'class="state offline"' in out and "<i></i>Offline" in out and re.search(r"since [^<]*\d{1,2}:\d\d", out)
+    assert "driving now" not in out and "<i></i>Driving" not in out and "<title>Alpha · Offline" in out
     parked = env.get_template("now.html").render(**dict(ctx, car=dict(gone, status="Sleeping"), win="24h"), today=None)
     assert "<i></i>Offline" in parked and "last seen" in parked, "a parked car quiet for hours is just offline"
     assert "last seen" not in html and ">Offline<" not in html, "a reachable car shows neither"
@@ -1806,7 +1808,7 @@ def test_single_car_now_leads_with_state_and_lists_rows():
     assert 'href="/cc/?win=24h" data-keep-scroll data-win-to="24h"' in week, "without the script the link loads the page where the reader was"
     assert 'href="/cc/?vin=V1&win=7d"' in env.get_template("now.html").render(**dict(ctx, win="24h", q="?vin=V1"), today=None), "the toggle keeps the car"
     card = env.get_template("_parts.html").module.car_card(dict(gone, lat=None), "/cc", {}, {"dist": "mi"}, None, [])
-    assert 'class="state offline"' in card and "No signal" in card and "since" in card
+    assert 'class="state offline"' in card and "Offline" in card and "since" in card
     yday = dict(gone, lat=None, last_seen=datetime.now(timezone.utc) - timedelta(days=1))
     assert re.search(
         r"since Yesterday\W+\d{1,2}:\d\d", env.get_template("_parts.html").module.car_card(yday, "/cc", {}, {"dist": "mi"}, None, []).replace("\u202f", " ")

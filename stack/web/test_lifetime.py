@@ -61,6 +61,19 @@ def test_marks_land_on_the_odometer_by_time_without_a_query():
     assert keys == ["trend", "n"] and payload["extras"][1]["label"] == "Charges", "how many charges each point rests on, in the hover card"
 
 
+def test_a_charge_to_100_is_marked_as_measured_on_either_axis():
+    rs = rows(50)
+    last = (T0 + timedelta(days=197), rs[-1][1] + 5, 312.0, 100.0000015)  # floats from the car, past the last bucket's median
+    rs = rs[:-1] + [last, (T0 + timedelta(days=1), 60.0, 40.0, 100.0), (T0 + timedelta(days=2), 70.0, 309.0, 99.0)]
+    rep = lifetime.report(rs)
+    assert rep["measured"] == [(last[0], last[1], 312.0)], "99% is not full, and a reading that cannot be a range is no measurement"
+    for by, x in (("odo", last[1]), ("date", last[0].timestamp())):
+        p = lifetime.chart(rep, Units(), TZ, by)
+        assert p["dots"] == [[x, 312.0, "Measured at 100%: 312 mi, Mar 15, 2024"]]
+        assert p["t0"] <= x <= p["t1"] and p["primary"]["lo"] <= 312 <= p["primary"]["hi"], "the ring is inside the plot"
+    assert "dots" not in lifetime.chart(lifetime.report(rows(50)), Units(), TZ)
+
+
 def test_metric_draws_kilometres_on_both_axes():
     rep = lifetime.report(rows(50))
     p = lifetime.chart(rep, Units(metric=True), TZ)
