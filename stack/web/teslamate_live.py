@@ -154,9 +154,9 @@ class TeslaMatePoller:
         return tuple(dict(rows[0]).values()) if rows else None
 
     def moved_on(self, tm, vin: str, car_id: int, p: dict | None) -> bool:
-        """Whether the drive or charge under way has a newer reading than a tick ago. Its readings say so, not a
-        missing end: TeslaMate never closes some of them. A charge's first counts: it comes seconds after the charge
-        opens, and a tick between the two found nothing to read."""
+        """Whether the drive or charge under way has a newer reading than a tick ago, or the drive has just ended. Its
+        readings say so, not a missing end: TeslaMate never closes some of them. A charge's first counts: it comes
+        seconds after the charge opens, and a tick between the two found nothing to read."""
         now = {}
         if p and p.get("drive_id"):
             now["drive"] = (p["drive_id"], p["date"])
@@ -166,8 +166,9 @@ class TeslaMatePoller:
         before, self.readings[vin] = self.readings.get(vin), now
         if before is None:
             return False
-        on = before.get("drive")
-        return now.get("charge") != before.get("charge") or bool(on and "drive" in now and now["drive"][0] == on[0] and now["drive"][1] > on[1])
+        on, drive = before.get("drive"), now.get("drive")
+        ended = on and p and not drive
+        return now.get("charge") != before.get("charge") or bool(ended or (on and drive and drive[0] == on[0] and drive[1] > on[1]))
 
     def is_writer(self, vin: str) -> bool:
         with self.connect() as conn:
@@ -410,12 +411,13 @@ class TeslaMatePoller:
                 except Exception as err:  # noqa: BLE001
                     LOG.warning("teslamate position for %s: %s", vin, err)
                     self.results[vin] = (self.results.get(vin, (None, None))[0], f"{type(err).__name__}: {str(err)[:120]}")
-                last, stamp, further = self.last_rebuild.get(vin), None, False
+                last, stamp, further, read = self.last_rebuild.get(vin), None, False, self.readings.get(vin)
                 try:
                     stamp = self.sessions_stamp(tm, car["id"])
                     further = self.moved_on(tm, vin, car["id"], p) and self.is_writer(vin)
                 except Exception as err:  # noqa: BLE001 - the timed rebuild still comes
                     LOG.warning("teslamate sessions for %s: %s", vin, err)
+                    self.readings[vin] = read
                 moved = stamp is not None and stamp != self.stamps.get(vin)
                 if last is None or moved or further or (now - last).total_seconds() >= self.rebuild_every_s:
                     try:
@@ -431,6 +433,7 @@ class TeslaMatePoller:
                             LOG.info("teslamate rebuild %s: %s trips, %s charges, %s positions", vin, counts.get("trips"), counts.get("charging_sessions"), counts.get("cc_positions"))
                     except Exception as err:  # noqa: BLE001
                         LOG.warning("teslamate rebuild failed for %s: %s", vin, err)
+                        self.readings[vin] = read  # not stored: the next tick tries again
             for car in self.followed(self.cars(tm)):  # after every car's live part
                 if car["vin"] in self.last_rebuild:
                     self.past(tm, car, now, until)

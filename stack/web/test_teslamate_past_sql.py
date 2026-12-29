@@ -343,10 +343,12 @@ def test_a_charge_under_way_gains_its_energy_each_minute_where_it_is(poller):
         with poller.mate() as tm:
             tm.execute("INSERT INTO charges (charging_process_id, date, battery_level, charge_energy_added, charger_power) VALUES (%s, %s, %s, %s, 7)", (c, a + i * M, 50 + i, i * 0.5))
         poller.tick()
-        seen.append(rows(poller, "SELECT id, end_level, session_position_latitude::float AS lat FROM charging_sessions ORDER BY session_start_date DESC LIMIT 1")[0])
+        seen.append(rows(poller, "SELECT id, end_level, real_charged, session_position_latitude::float AS lat FROM charging_sessions ORDER BY session_start_date DESC LIMIT 1")[0])
     assert progress == [VIN] * 4, "its first reading too"
     assert [r["end_level"] for r in seen[1:]] == [52, 53, 54] and {r["lat"] for r in seen[1:]} == {39.8}
     assert len({r["id"] for r in seen[1:]}) == 1
+    kwh = [r["real_charged"] for r in seen[1:]]
+    assert [round(b - a, 2) for a, b in zip(kwh, kwh[1:])] == [0.5, 0.5]
     assert rows(poller, "SELECT state FROM charging_states ORDER BY last_date DESC, first_date DESC LIMIT 1")[0]["state"] == "CHARGING"
 
 
@@ -368,12 +370,58 @@ def test_a_car_charging_says_so_until_it_stops(poller, monkeypatch):
     assert (car["status"], car["soc"]) == ("Charging", 54)
     (banner,) = app.activity_banners([car])
     assert banner["kind"] == "charging"
+    with poller.ours() as c2:
+        assert app.activity_rows(c2, car, "charging", now) and not app.activity_rows(c2, dict(car, source="stream"), "charging", now), "a closed charge is another source's last"
+        c2.execute("INSERT INTO charging_sessions (vin) VALUES (%s)", (VIN,))  # one with no start is not the newest
+    at = a + 19 * M + timedelta(seconds=20)
+    assert poller.record_position(VIN, {"date": at, "latitude": 39.9, "longitude": -89.7, "battery_level": 54}, now)
+    assert app.stored_vehicle(VIN)["status"] == "Charging", "a parked position the rebuild has not read yet"
     with poller.mate() as tm:
         tm.execute("UPDATE charging_processes SET end_date = %s WHERE id = %s", (a + 19 * M, c))
         tm.execute(parked, (a + 22 * M,))
     poller.tick()
     car = app.stored_vehicle(VIN)
     assert car["status"] == "Idle" and app.activity_banners([car]) == []
+
+
+def test_a_drive_teslamate_leaves_open_is_read_to_its_end_once_the_car_parks(poller):
+    poller.tick()
+    a, progress = NOW.replace(tzinfo=None) - 20 * M, []
+    poller.on_progress = progress.append
+    with poller.mate() as tm:
+        d = tm.execute("INSERT INTO drives (car_id, start_date) VALUES (1, %s) RETURNING id", (a,)).fetchone()["id"]
+        drive_on(tm, d, a, 5000)
+    poller.tick()
+    with poller.mate() as tm:
+        drive_on(tm, d, a + M, 5010)
+        tm.execute("INSERT INTO positions (car_id, date, latitude, longitude, odometer, battery_level) VALUES (1, %s, 39.7, -89.6, 5010, 70)", (a + 4 * M,))
+    poller.tick()
+    poller.tick()
+    assert progress == [VIN]
+    assert rows(poller, "SELECT destination_date AS t FROM trips ORDER BY start_date DESC LIMIT 1")[0]["t"] == NOW - 19 * M
+
+
+def test_a_reading_that_could_not_be_stored_is_tried_again_the_next_minute(poller):
+    poller.tick()
+    a, real, tries = NOW.replace(tzinfo=None) - 20 * M, poller.rebuild, []
+
+    def rebuild(*args):
+        tries.append(1)
+        if len(tries) == 1:
+            raise RuntimeError("the database is restarting")
+        return real(*args)
+
+    with poller.mate() as tm:
+        d = tm.execute("INSERT INTO drives (car_id, start_date) VALUES (1, %s) RETURNING id", (a,)).fetchone()["id"]
+        drive_on(tm, d, a, 5000)
+    poller.tick()
+    poller.rebuild = rebuild
+    with poller.mate() as tm:
+        drive_on(tm, d, a + M, 5010)
+    poller.tick()
+    poller.tick()
+    poller.tick()
+    assert len(tries) == 2
 
 
 def test_a_drive_under_way_is_not_read_for_a_car_another_source_writes(poller, monkeypatch):
@@ -419,13 +467,31 @@ def test_what_the_pages_kept_from_before_is_read_again():
     app._cache.clear()
 
 
+def test_a_drive_over_midnight_reads_both_months_again(monkeypatch):
+    import app
+
+    class FirstOfJune(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 6, 1, 0, 5, tzinfo=tz)
+
+    monkeypatch.setattr(app, "datetime", FirstOfJune)
+    app._cache.clear()
+    for month in ("2026-04", "2026-05", "2026-06"):
+        app._cache[f"calbat:{VIN}:{month}:False"] = (None, 1)
+    app.history_progress(VIN)
+    assert list(app._cache) == [f"calbat:{VIN}:2026-04:False"]
+    app._cache.clear()
+
+
 def test_a_drive_under_way_reads_again_only_what_shows_today():
     import app
 
     now, month = datetime.now(timezone.utc), f"{datetime.now(app.TZ):%Y-%m}"
     app._cache.clear()
+    yesterday = f"{datetime.now(app.TZ) - timedelta(days=1):%Y-%m}"
     kept = {"place_stays", f"charge_heat:{VIN}", f"calbat:{VIN}:2020-01:False", "live-last-drive:other"}
-    for k in (*kept, "today", "energy_today", f"live-last-drive:{VIN}", f"calbat:{VIN}:{month}:False"):
+    for k in (*kept, "today", "energy_today", f"live-last-drive:{VIN}", f"calbat:{VIN}:{month}:False", f"calbat:{VIN}:{yesterday}:False"):
         app._cache[k] = (now, 1)
     app.history_progress(VIN)
     assert set(app._cache) == kept
