@@ -290,7 +290,7 @@ window.ccCopy = function (text) {
     var q = input.value.trim(), mine = ++seq;
     if (q.length < 3) { close(input); return; }
     timer = setTimeout(function () {
-      var at = near(input), url = root() + "/places/search?q=" + encodeURIComponent(q) + (at ? "&lat=" + at.lat.toFixed(5) + "&lon=" + at.lon.toFixed(5) : "");
+      var at = near(input), url = root() + "/places/search?q=" + encodeURIComponent(q) + (at ? "&lat=" + at.lat.toFixed(5) + "&lon=" + at.lon.toFixed(5) : "") + (input.dataset.suggest === "mine" ? "&mine=1" : "");
       fetch(url, { credentials: "same-origin" })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) { if (mine === seq) show(input, data); })

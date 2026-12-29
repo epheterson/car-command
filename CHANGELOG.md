@@ -4,11 +4,38 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-28
+
+### Highlights
+- **TeslaMate brings its whole history by itself,** and finished drives show within about a minute. Thanks to @opdx0!
+- **Electricity prices save as you type them, free hours included,** and fast charges name their charger and remember what you paid there.
+- **Drives with no signal add up,** and you can say where you stopped.
+
 ### Added
-- **TeslaMate's whole history, by itself:** following a TeslaMate database now also brings in what it logged before, for the cars you follow, in the background, newest first, leaving alone the time another source already holds ([sources.md](docs/sources.md)).
+- **TeslaMate's whole history, by itself:** following a TeslaMate database now also brings in what it logged before, for the cars you follow, in the background, newest first, leaving alone the time another source already holds ([sources.md](docs/sources.md)). Thanks to @opdx0.
+- **Battery marks the charges that reached 100%:** a ring on the range chart is a range the car measured with a full pack, beside the estimates worked out from every other charge. The Range at 100% tile names the last one.
+- **Lucid accounts outside the US:** pick Europe, Middle East or Saudi Arabia when signing in. Not yet tried with a real account there.
+- **Fast charges name their charger** (Rivian, EVgo, Tesla Supercharger), found on your own local map, with the price per kWh. Type what you paid once and the next charge there is estimated at that rate.
+- **Say where the car stopped with no signal:** a stretch with no signal has a "Stopped somewhere?" row for one or more places, each with a time only if you know it. A saved place counts it as a visit.
+
+### Fixed
+- **Electricity prices save as you type them:** one price alone is now a flat rate, and a price with no date starts today. Before, either was dropped while the page said Saved. Anything still missing is named, and what you typed stays on the page. The same goes for editing a price you saved before.
+- **Free hours count as a price:** Charging and Stats show $0 for a period, place, week or car that costs nothing, instead of a blank or "no price".
+- **A price rule can run past midnight,** such as 23:00 to 7:00. It was dropped.
+- **Adding a place works before the car has reported where it is:** tap the map to put or move the pin. Before, Add stayed grey, or the place went where the car was parked.
+- **Drives in and out of cell coverage add up:** a car that got its signal back while driving, then parked, could lose part of that drive or have it marked no signal.
+- **A newer car's 90-day range chart is back:** Battery hid it while the lifetime chart was still waiting for enough charges, so neither showed.
+- **A car out of reach stops reading as driving:** restarting the site no longer counts as hearing from it, and it says Offline.
+- **The Map says when it has nothing to show:** a month with no drives or charges, one before the first reading, or a layer with no charges looked like a map that had not loaded. The month arrows say why they are off under Where it charges. Thanks to @opdx0.
+
 ### Changed
-- **A finished drive or charge from TeslaMate shows within about a minute** instead of up to ten, on the Calendar, Statistics and the Map.
-- **TeslaMate's positions take far less room:** one each five seconds is kept instead of several a second.
+- **A finished drive or charge from TeslaMate shows within about a minute** instead of up to ten, on the Calendar, Statistics and the Map. Thanks to @opdx0.
+- **TeslaMate's positions take far less room:** one each five seconds is kept instead of several a second. Thanks to @opdx0.
+- **A charge's chart is a smooth line** through the car's own readings, with a dot on each, instead of steps.
+- **Stretches with no signal read Offline** instead of posing as a drive: the miles and energy still count, the number of drives does not.
+- **The credit on maps is shorter:** Leaflet | © OpenMapTiles, OpenStreetMap, in smaller type.
+- **Lucid connector 0.5.1** (was 0.4.0), which adds the region and reads more of what the car reports.
+- **Dependencies:** psycopg 3.3.11.
 
 ## [0.3.2] - 2026-12-27
 
@@ -29,8 +56,6 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ### Changed
 - **Dependencies:** Tailscale 1.106.6 for the Tesla stream, in Compose and in the one container; FastAPI 0.168, uvicorn 0.58, python-multipart 0.0.37, webauthn 3.1 and pypdf 7.4.
-### Fixed
-- **The Map says when it has nothing to show:** a month with no drives or charges, one before the first reading, or a layer with no charges looked like a map that had not loaded. The month arrows say why they are off under Where it charges.
 
 ## [0.3.1] - 2026-12-27
 

@@ -135,6 +135,27 @@ def test_drive_chart_leads_with_battery_and_offers_the_rest():
     assert empty["primary"]["points"] == [] and empty["extras"] == [], "a drive filled from history: nothing to draw, nothing thrown"
 
 
+def said(*points):
+    """Readings as the tables keep them: runs, each here a single moment."""
+    return [(t, t, v) for t, v in points]
+
+
+def test_a_charges_line_runs_through_its_readings_and_holds_across_a_pause():
+    """2026-12-27: readings two minutes apart were each held to the next, the battery in steps and the power a saw."""
+    from chartdata import readings
+
+    m = H / 60
+    runs = said(*((T0 + 2 * i * m, 120.0 - 5 * i) for i in range(6)))
+    pts, dots = readings(runs, T0, T0 + 11 * m)
+    assert pts == [*((t, v) for t, _t, v in runs), (T0 + 11 * m, 95.0)], "nothing between two readings but the line"
+    assert dots == [t.timestamp() for t, _t, _v in runs]
+    pts, dots = readings([*runs, *said((T0 + 60 * m, 11.0))], T0, T0 + 60 * m)
+    assert pts[-2:] == [(T0 + 60 * m - H / 3600, 95.0), (T0 + 60 * m, 11.0)] and len(dots) == 7, "a long quiet is held, not a slope across it"
+    pts, dots = readings([(T0 - 9 * H, T0 + H, 240.0)], T0, T0 + H)
+    assert pts == [(T0, 240.0), (T0 + H, 240.0)] and dots == [], "said before this charge: a line, and no dot on it"
+    assert readings([(T0 - 2 * H, T0 - H, 1.0), (T0, T0, None)], T0, T0 + H) == ([], [])
+
+
 def test_charge_chart_leads_with_power():
     from datetime import datetime, timedelta, timezone
     from zoneinfo import ZoneInfo
@@ -147,11 +168,20 @@ def test_charge_chart_leads_with_power():
     at = lambda h: a + timedelta(hours=h)
     ev = {"a": a.timestamp(), "b": b.timestamp(), "kind": "charge", "title": "Home", "figs": "76.3 kWh"}
     p = charge_chart(
-        a, b, [(at(0), 11.4), (at(7), 0.0)], [(at(0), 23.0), (at(8), 90.0)], [(at(0), 80.0), (at(8), 320.0)], [(at(0), 240.0)], [(at(0), 48.0)], ev, Units(), ZoneInfo("America/Los_Angeles")
+        a,
+        b,
+        said((at(0), 11.4), (at(7), 0.0)),
+        said((at(0), 23.0), (at(8), 90.0)),
+        said((at(0), 80.0), (at(8), 320.0)),
+        said((at(0), 240.0)),
+        said((at(0), 48.0)),
+        ev,
+        Units(),
+        ZoneInfo("America/Los_Angeles"),
     )
     assert p["primary"]["key"] == "power" and p["primary"]["lo"] == 0 and p["primary"]["hi"] >= 11.4
     assert [x["key"] for x in p["extras"]] == ["level", "range", "volts", "amps"] and p["lane"] == [] and p["events"][0]["kind"] == "charge"
-    km = charge_chart(a, b, [], [(at(0), 23.0)], [(at(0), 80.0)], [], [], ev, Units(metric=True), ZoneInfo("America/Los_Angeles"))
+    km = charge_chart(a, b, [], said((at(0), 23.0)), said((at(0), 80.0)), [], [], ev, Units(metric=True), ZoneInfo("America/Los_Angeles"))
     assert km["primary"]["points"] == [] and km["extras"][1]["unit"] == " km", "no power readings: nothing primary, the rest still offered"
 
 
@@ -263,7 +293,7 @@ def test_the_payload_names_the_zone_its_ticks_are_in():
     lv = [(T0, 80.0), (T0 + H, 70.0)]
     d = drive_chart(T0, T0 + H, lv, [(T0, 30.0), (T0 + H, 40.0)], [], [], [], [], ev, Units(), tz, on=["speed"])
     assert d["tz"] == "America/Chicago" and d["on"] == ["speed"]
-    assert charge_chart(T0, T0 + H, [(T0, 7.0)], lv, [], [], [], dict(ev, kind="charge"), Units(), tz)["tz"] == "America/Chicago"
+    assert charge_chart(T0, T0 + H, said((T0, 7.0)), said(*lv), [], [], [], dict(ev, kind="charge"), Units(), tz)["tz"] == "America/Chicago"
     assert series_chart(T0, T0 + H, {"key": "level", "label": "Battery", "unit": "%", "series": lv, "scale": "pct"}, [], tz)["tz"] == "America/Chicago"
 
 
@@ -277,7 +307,7 @@ def test_a_line_keeps_each_slices_highest_and_lowest_reading():
     assert len(pts) <= 4 * 101 and [s for s, _v in pts] == sorted(s for s, _v in pts)
 
 
-def test_a_charges_sampled_readings_are_lines_and_its_battery_steps():
+def test_every_reading_of_a_charge_is_on_a_line():
     from zoneinfo import ZoneInfo
 
     from chartdata import charge_chart
@@ -285,9 +315,9 @@ def test_a_charges_sampled_readings_are_lines_and_its_battery_steps():
 
     ev = {"a": T0.timestamp(), "b": (T0 + H).timestamp(), "kind": "charge", "title": "", "figs": ""}
     pts = [(T0, 7.0), (T0 + H, 7.2)]
-    c = charge_chart(T0, T0 + H, pts, [(T0, 60.0), (T0 + H, 70.0)], [], [(T0, 240.0)], [(T0, 30.0)], ev, Units(), ZoneInfo("America/Chicago"), rate=[(T0, 25.0)])
+    c = charge_chart(T0, T0 + H, said(*pts), said((T0, 60.0), (T0 + H, 70.0)), [], said((T0, 240.0)), said((T0, 30.0)), ev, Units(), ZoneInfo("America/Chicago"), rate=said((T0, 25.0)))
     kinds = {x["key"]: x.get("draw") for x in [c["primary"], *c["extras"]]}
-    assert kinds == {"power": "line", "level": None, "rate": "line", "volts": "line", "amps": "line"} and c["lane"] == []
+    assert kinds == {"power": "line", "level": "line", "rate": "line", "volts": "line", "amps": "line"} and c["lane"] == []
     assert c["primary"]["gap"] > 3600, "an hour held at one power is two readings an hour apart, not a hole in the line"
 
 
@@ -318,12 +348,11 @@ def test_volts_held_since_an_earlier_charge_are_still_a_line_on_this_one():
     from zoneinfo import ZoneInfo
 
     from chartdata import charge_chart
-    from samples import run_points
     from units import Units
 
     ev = {"a": T0.timestamp(), "b": (T0 + H).timestamp(), "kind": "charge", "title": "", "figs": ""}
     held = [(T0 - 40 * 24 * H, T0 + 9 * 24 * H, 240.0)]
-    c = charge_chart(T0, T0 + H, [(T0, 11.0)], [(T0, 60.0)], [], run_points(held, T0, T0 + H), run_points([(f, lst, 46.0) for f, lst, _ in held], T0, T0 + H), ev, Units(), ZoneInfo("America/Chicago"))
+    c = charge_chart(T0, T0 + H, said((T0, 11.0)), said((T0, 60.0)), [], held, [(f, lst, 46.0) for f, lst, _ in held], ev, Units(), ZoneInfo("America/Chicago"))
     lines = {x["key"]: x for x in c["extras"]}
     assert "volts" in lines and "amps" in lines
     assert lines["volts"]["points"][0][0] == T0.timestamp() and lines["volts"]["points"][-1] == [(T0 + H).timestamp(), 240.0]

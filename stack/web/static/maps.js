@@ -7,7 +7,8 @@
   var palette = fallback.map(function (c, i) { return (css.getPropertyValue("--c" + i) || "").trim() || c; });
   var STYLE = { light: "https://tiles.openfreemap.org/styles/positron", dark: "https://tiles.openfreemap.org/styles/dark" };  // free, no key
   var link = function (href, text) { return '<a href="' + href + '" target="_blank" rel="noopener">' + text + "</a>"; };
-  var CREDIT = link("https://openfreemap.org", "OpenFreeMap") + " " + link("https://www.openmaptiles.org/", "&copy; OpenMapTiles") + " Data from " + link("https://www.openstreetmap.org/copyright", "OpenStreetMap");
+  // The two the licences ask for on the map itself; OpenFreeMap, who serve it, are thanked in the README
+  var CREDIT = "&copy; " + link("https://www.openmaptiles.org/", "OpenMapTiles") + ", " + link("https://www.openstreetmap.org/copyright", "OpenStreetMap");
   // The public tile services are opt-in (Settings > Maps); off by default they'd send every
   // viewed area to OpenFreeMap or OSM. With them off, a map draws routes and pins on the
   // page's own background instead of fetching a base at all.

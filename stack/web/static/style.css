@@ -746,6 +746,7 @@ details[open] > .sheet.up { transform-origin:bottom right; }
 .k-charge .row-thumb { background:color-mix(in srgb, var(--charging) 16%, transparent); color:var(--charging); } .k-charge .row-thumb .ic { width:22px; height:22px; stroke-width:1.8; }
 .k-charge .row-thumb.fast { background:var(--charging); color:var(--bg); } .k-charge .row-thumb.fast .ic { fill:currentColor; }  /* a fast charge: the chip solid, the bolt filled */
 .k-charge .row-n b { color:color-mix(in srgb, var(--charging) 78%, var(--ink)); }  /* energy added is the charging colour; a drive's distance stays ink */
+.row-off .row-title, .row-off .row-n b { color:var(--muted); font-weight:500; } .row-off .row-thumb svg.route { opacity:.4; }  /* a stretch with no signal: there, but not a drive */
 .row-title .dot { margin-right:8px; vertical-align:1px; }
 /* the Timeline: a quiet header per day over its rows */
 .tday { display:grid; gap:8px; min-width:0; } .day-h { display:flex; align-items:baseline; justify-content:space-between; gap:var(--s3); margin:0; font-size:var(--t-meta); letter-spacing:.08em; }
@@ -791,6 +792,7 @@ details[open] > .sheet.up { transform-origin:bottom right; }
 .chart-svg .t-extra { fill:var(--ov); }
 .chart-svg .g0 { stop-color:var(--chart-p); stop-opacity:.28; } .chart-svg .g1 { stop-color:var(--chart-p); stop-opacity:.02; }
 .chart-svg .l-primary { fill:none; stroke:var(--chart-p); stroke-width:2.4; stroke-linejoin:round; }
+.chart-svg .said { fill:var(--ov); } .chart-svg .said-p { fill:var(--chart-p); }
 .chart-svg .l-extra { fill:none; stroke:var(--ov); stroke-width:1.6; stroke-linejoin:round; opacity:.9; }
 .chart-svg .bd { opacity:.12; } .chart-svg .bd-driving { fill:var(--driving); } .chart-svg .bd-charging { fill:var(--charging); }
 .chart-svg .bd-asleep { fill:var(--sleeping); opacity:.5; } .chart-svg .bd-parked { fill:var(--idle); } .chart-svg .bd-note { fill:var(--ink); opacity:.06; }
@@ -894,9 +896,8 @@ html .leaflet-container { background:var(--panel); }  /* over Leaflet's own grey
 .leaflet-container .leaflet-control-container .leaflet-bar { border:1px solid var(--rule); box-shadow:none; }
 .leaflet-container .leaflet-control-container .leaflet-bar a { background:var(--panel); color:var(--ink); border-bottom-color:var(--rule); }
 .leaflet-container .leaflet-control-container .leaflet-bar a:hover { background:var(--bg); }
-.leaflet-container .leaflet-control-container .leaflet-control-attribution { background:color-mix(in srgb, var(--panel) 82%, transparent); color:var(--muted); }
+.leaflet-container .leaflet-control-container .leaflet-control-attribution { background:color-mix(in srgb, var(--panel) 82%, transparent); color:var(--muted); font-size:9px; line-height:1.3; }
 .leaflet-container .leaflet-control-container .leaflet-control-attribution a { color:var(--muted); }
-@media (max-width: 600px) { .leaflet-container .leaflet-control-container .leaflet-control-attribution { font-size:10px; } }
 .leaflet-container.cc-no-tiles { background-color:var(--panel); background-image:linear-gradient(var(--rule) 1px, transparent 1px), linear-gradient(90deg, var(--rule) 1px, transparent 1px); background-size:48px 48px; }  /* no base layer: the card's own colour under a faint survey grid, so an empty box reads as a plain map, not a failed one */
 .cc-off { position:absolute; left:10px; bottom:10px; z-index:800; white-space:nowrap; display:flex; align-items:center; gap:10px; padding:4px 10px; background:var(--panel); border:1px solid var(--rule); border-radius:8px; font-size:12px; color:var(--muted); }  /* a quiet note in the corner: the background is plain, and here is how to add one */
 .cc-off a { color:var(--ink); text-decoration:underline; text-underline-offset:2px; }
@@ -1608,6 +1609,7 @@ input.rows-all:not(:checked) ~ .group-b .swr.later { display:none; }
 .dt-n { flex:none; display:grid; text-align:right; font-variant-numeric:tabular-nums; } .dt-n b { font-weight:600; }
 @media (max-width:860px) { .rt-wrap { grid-template-columns:1fr; } }
 @media (max-width:600px) { .rt, .dt { padding:var(--s3); gap:var(--s2); } .rt-d { display:none; } .rt-s .rt-ld { display:inline; } .pbar .segmented[aria-label="Places"] { margin-left:0; } }
+.chart-svg .ring { fill:var(--panel); stroke:var(--chart-p); stroke-width:1.75; }
 .chart-svg .rug { stroke:var(--muted); stroke-width:1; opacity:.6; } .chart-svg .rug-hi { opacity:1; }
 
 /* Calendar totals (_calsum.html): Driven, Charged and Cost as a switch, each with its figure; the
@@ -1874,7 +1876,6 @@ body:not([data-close="on"]) .drv-maps .trio-r .map { height:240px; }
 .cc-credit .leaflet-bottom.leaflet-right { max-width:100%; }
 .cc-credit .leaflet-control-container .leaflet-control-attribution { max-width:100%; box-sizing:border-box; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
 .cc-credit .leaflet-control-container .leaflet-control-attribution.open { white-space:normal; }
-.map.cc-sat .leaflet-control-attribution { font-size:9px; line-height:1.3; }
 .map.cc-sat .leaflet-control-attribution .sat-x { display:none; }
 .map.cc-sat .leaflet-control-attribution.open .sat-x { display:inline; }
 

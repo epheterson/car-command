@@ -21,7 +21,8 @@ in time order:
   only bound it. It keeps its distance and energy but has no duration, speed or driving time, and reads "sometime
   between 9:47 and 4:05 PM".
 - A missed start is not a drive of its own: when a stretch is a window and the car is already moving at the next
-  drive's first reading, it sat parked where the last drive left it and the feed woke a minute into the next drive.
+  drive's first reading, it sat parked where the last drive left it (it was not still moving when last seen) and the feed
+  woke a minute into the next drive.
   That drive starts from the parked spot and odometer instead, earlier by the missed miles at the first reading's
   speed (LATE_START_MPH at least, never more than LATE_START_MAX), and keeps its id.
 - Never over a real drive: nothing is written where any trip overlaps the stretch. Once filled the pair
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS cc_gap_drives (
 );
 ALTER TABLE cc_gap_drives ADD COLUMN IF NOT EXISTS note TEXT;
 ALTER TABLE cc_gap_drives ADD COLUMN IF NOT EXISTS window_only BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE cc_gap_drives ADD COLUMN IF NOT EXISTS stops JSONB;  -- where the owner says it stopped (gapstops)
 CREATE TABLE IF NOT EXISTS cc_late_starts (
     trip_id    INTEGER PRIMARY KEY,
     vin        VARCHAR NOT NULL,
@@ -119,7 +121,13 @@ def _around_charges(t0, o0, p0, t1, o1, p1, charges: list[dict]) -> tuple[list[t
 
 def _late_start(fixes: list[dict], b: dict, t0: datetime, miles: float) -> datetime | None:
     """When the next drive `b` was caught already moving: its start pulled back to cover `miles` at the speed of its
-    first reading (within two minutes of its start). None when that reading is not moving or the miles need longer."""
+    first reading (within two minutes of its start). None when that reading is not moving, the car was still moving when it
+    was last seen, or the miles need longer."""
+    last = next((f for f in reversed(fixes) if f["at"] <= t0), None)
+    if last is not None and t0 - last["at"] <= timedelta(seconds=1) and (last.get("speed") or 0) > 0:
+        # the signal went while the car was moving: such a drive is ended at its very last reading, where one that parked
+        # ends at the parked state, half a minute after a reading that is often still moving
+        return None
     first = next((f for f in fixes if b["start"] <= f["at"] <= b["start"] + timedelta(minutes=2)), None)
     if first is None or not (first.get("speed") or 0) > 0:
         return None

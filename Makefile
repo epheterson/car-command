@@ -30,7 +30,7 @@ staging:
 	ssh $(MINI) 'cd $(DEST) && PATH=$$PATH:/usr/local/bin ./scripts/staging.sh $(or $(ARGS),up)'
 
 # A wheel of the connector checkout at CONNECTOR, for CC_CONNECTORS to pin before it is on PyPI;
-# VERSION=0.4.0.dev1 names it, otherwise the checkout's tag does.
+# VERSION=0.5.2.dev1 names it, otherwise the checkout's tag does.
 wheel:
 	$(RM) stack/cc/wheels/*.whl
 	cd $(CONNECTOR) && $(RM) -r dist && $(if $(VERSION),SETUPTOOLS_SCM_PRETEND_VERSION=$(VERSION)) .venv/bin/python -m build --wheel -o $(CURDIR)/stack/cc/wheels
@@ -87,7 +87,7 @@ tesla-logs:
 	ssh $(MINI) 'cd $(DEST) && PATH=$$PATH:/usr/local/bin docker compose --profile tesla logs --tail 100 tesla-net tesla-telemetry'
 
 web:
-	$(call DEPLOY,--exclude cc/)
+	$(call DEPLOY,--exclude cc/ --exclude config/)
 	@ssh $(MINI) 'cd $(DEST) && cmp -s shared/connectors.json cc/connectors.json' || { echo "connectors.json changed: the connector's files go too"; $(call DEPLOY,); }
 	ssh $(MINI) 'cd $(DEST) && PATH=$$PATH:/usr/local/bin docker compose up -d --build --no-deps web && sleep 6 && curl -s -o /dev/null -w "web %{http_code}\n" http://localhost:3044/health'
 	ssh $(MINI) 'cd $(DEST) && PATH=$$PATH:/usr/local/bin ./scripts/catalogue-sync.sh'

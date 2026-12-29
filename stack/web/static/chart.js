@@ -23,7 +23,7 @@
     if (!P || !P.points || !P.points.length) return;
     box.classList.toggle("p-level", P.key === "level"); // gold is the battery's line alone
     var svg = box.querySelector(".chart-svg"), hov = box.querySelector(".chart-hov"), area = box.querySelector(".chart-area");
-    var EX = data.extras || [], marks = data.marks || [], rug = data.rug || [], bands = data.bands || [], dist = data.xkind === "dist";
+    var EX = data.extras || [], marks = data.marks || [], rug = data.rug || [], rings = data.dots || [], bands = data.bands || [], dist = data.xkind === "dist";
     EX.forEach(function (x, i) { x.tone = x.tone || "x" + (i % 4); });
     // a line in the primary's own unit is drawn on the primary's scale, with no axis of its own
     EX.forEach(function (x) { if (x.unit === P.unit) { x.lo = P.lo; x.hi = P.hi; x.shared = true; } });
@@ -100,6 +100,11 @@
       });
       return d;
     }
+    // a dot on each reading the car sent, where they are far enough apart to tell one from the next
+    function said(s, g, cls) {
+      if (!s.said || !s.said.length || PW / s.said.length < 9) return;
+      s.said.forEach(function (t) { el("circle", { cx: X(t), cy: Y(s, onLine(s, t)), r: 2.5, "class": cls }, g); });
+    }
     // the area under a trace, closed down to the axis run by run
     function under(s, base) {
       if (s.draw !== "line") { var st = step(s); return st + "L" + X(end) + "," + base + "L" + X(s.points[0][0]) + "," + base + "Z"; }
@@ -160,11 +165,14 @@
       // a line of estimates on a cropped axis has no fill: a fill reads as an amount from zero
       if (!data.line) el("path", { d: under(P, T + PH), fill: "url(#" + gid + ")" });
       el("path", { d: trace(P), "class": "l-primary" });
+      said(P, null, "said said-p");
       if (data.avg) {
         var ay = Y(P, data.avg.value);
         el("line", { x1: L, x2: L + PW, y1: ay, y2: ay, "class": "avg" });
         tx(L + PW - 4, ay - 5, data.avg.label + " " + fmt(P, data.avg.value), "tk avg-t", "end");
       }
+      // readings that stand on their own beside the line (a charge that ended at 100%), named on hover
+      rings.forEach(function (k) { el("circle", { cx: X(k[0]), cy: Y(P, k[1]), r: 3.5, "class": "ring" }); });
       G.extra = el("g", {});  // after the fill, so the extra lines are not tinted by it
       if (LANE_H) {
         el("rect", { x: L, y: LANE_Y, width: PW, height: LANE_H, rx: 3, "class": "lane-bg" });
@@ -196,6 +204,7 @@
         if (!x.points.length) return;
         var g = el("g", { "class": "s-" + x.tone }, G.extra);
         el("path", { d: trace(x), "class": "l-extra" }, g);
+        said(x, g, "said");
         x.dot = el("circle", { r: 3.5, "class": "dot2 s-" + x.tone }, G.dots);
       });
       // one right-hand scale, the newest line's: two or three side by side would take the
@@ -211,7 +220,7 @@
     function laneAt(t) { var ln = data.lane || []; for (var i = 0; i < ln.length; i++) if (t >= ln[i][0] && t <= ln[i][1]) return ln[i]; return null; }
     function bandAt(t) { for (var i = 0; i < bands.length; i++) if (bands[i][3] && t >= bands[i][0] && t <= bands[i][1]) return bands[i]; return null; }
     // the mark under the pointer: within a few pixels of it
-    function rugAt(t) { var best = null; rug.forEach(function (m) { var d = Math.abs(X(m[0]) - X(t)); if (d <= 4 && (!best || d < best[0])) best = [d, m]; }); return best && best[1]; }
+    function near(list, t) { var best = null; list.forEach(function (m) { var d = Math.abs(X(m[0]) - X(t)); if (d <= 4 && (!best || d < best[0])) best = [d, m]; }); return best && best[1]; }
     function markAt(t) { var best = null; marks.forEach(function (m) { var d = Math.abs(X(m[0]) - X(t)); if (d <= 6 && (!best || d < best[0])) best = [d, m]; }); return best && best[1]; }
     function node(tag, cls, text, parent) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (parent) parent.appendChild(e); return e; }
     function card(t) {
@@ -242,9 +251,10 @@
       });
       var ctx = [];
       if (mk) ctx.push(mk[1]);
-      var rg = rugAt(t);
+      var rg = near(rug, t), ring = near(rings, t);
       if (G.rugHi) { G.rugHi.setAttribute("x1", rg ? X(rg[0]) : -10); G.rugHi.setAttribute("x2", rg ? X(rg[0]) : -10); }
       if (rg) ctx.push(rg[1]);
+      if (ring) ctx.push(ring[2]);
       if (bd) ctx.push(bd[3]);
       if (ev && ev.figs) ctx.push(ev.figs);
       else if (ln && !ev) {

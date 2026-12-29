@@ -105,6 +105,24 @@ def test_the_lifetime_report_leads_with_the_loss_and_draws_the_chart(env):  # no
     assert "Lost since" not in html and 'id="life-V1"' not in html and "From " in sec and "8 of 20 charges" in sec
 
 
+def test_the_range_tile_carries_the_last_full_charge_and_a_young_car_keeps_its_90_days(env, monkeypatch):  # noqa: F811 - the fixture
+    for k, v in (("DATABASE_URL", "postgresql://u:p@localhost:1/x"), ("REST_USER", "u"), ("REST_PASSWORD", "p")):
+        monkeypatch.setenv(k, v)
+    import app
+
+    now = datetime.now(timezone.utc)
+    charges = [(now - timedelta(days=60 - 4 * i), 500.0 + 40 * i, 386.0, 100.0 if i == 9 else 80.0) for i in range(10)]
+    monkeypatch.setattr(app, "drive_series", lambda vin, table, col, days: [(now - timedelta(days=3), 385.0), (now, 386.0)])
+    monkeypatch.setattr(app, "vehicle_series", lambda *a: [])
+    monkeypatch.setattr(app, "lifetime_rows", lambda vin: charges)
+    monkeypatch.setattr(app, "software_history", lambda vin: [])
+    monkeypatch.setattr(app, "live_vehicle", lambda vin: {"vin": vin, "name": "Alpha", "soc": 80.0, "range_full_mi": 385.0})
+    b = app.battery_block({"vin": "V1", "name": "Alpha"})
+    assert not b["life"]["ready"] and b["full"]["dots"][0][1] == 386.0, "too young for the lifetime chart: the 90 days show, the full charge ringed"
+    html = env.get_template("battery.html").render(**context(), blocks=[b], view={})
+    assert "Range at 100%, 90 days" in html and "measured 386 when full, " in html and "Measured at 100%: 386 mi" in html
+
+
 def test_the_software_rows_carry_range_temperature_and_a_year_of_bars(env):  # noqa: F811 - the fixture
     t = datetime(2026, 9, 1, 17, 0, tzinfo=timezone.utc)
     rows = [

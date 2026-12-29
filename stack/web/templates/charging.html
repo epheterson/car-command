@@ -23,7 +23,7 @@
       <td>{{ p.label }}</td>
       <td class="r">{{ p.kwh|num }}</td>
       <td class="r">{{ (p.share * 100)|num }}%</td>
-      <td class="r">{% if p.rate %}{{ cur }}{{ p.rate|num(2) }}{% endif %}</td>
+      <td class="r">{% if p.rate is not none %}{{ cur }}{{ p.rate|num(2) }}{% endif %}</td>
       <td class="r">{{ cur }}{{ p.cost|num(2) }}</td>
     </tr>{% endfor %}</tbody></table>
   <p class="muted small">{{ (s.tou.off_peak_share * 100)|num }}% off-peak{% if s.tou.excess and s.tou.excess > 0.01 %} · ≈{{ cur }}{{ s.tou.excess|num(2) }} more than all off-peak{% endif %}</p>
@@ -36,14 +36,14 @@
 {% macro hours(h) %}{% if not h %}—{% elif h < 1 %}{{ (h * 60)|round|int }} min{% else %}{{ h|num(1 if h < 10 else 0) }} h{% endif %}{% endmacro %}
 {% macro saved_td(cell) %}{% set note = (cell.note if cell else none) if s.saved_ready else 'Worked out in the background; here in a few minutes' %}{% set v = cell.saved if cell and s.saved_ready else none %}
 <td class="r st-v{{ ' part' if v is not none and note }}"{% if note %} title="{{ note }}"{% elif v is not none and v < 0 %} title="{{ cur }}{{ v|abs|num }} more than {{ gas }}"{% endif %}>{% if v is not none %}{{ '−' if v < 0 }}{{ cur }}{{ v|abs|num }}{% elif note %}<span class="st-nil">—</span>{% endif %}</td>{% endmacro %}
-{% macro site_row(name, dc, n, kwh, h, avg, cost, est, saving, cls="", tn=0, tk=0) %}<tr{% if cls %} class="{{ cls }}"{% endif %}>
+{% macro site_row(name, dc, n, kwh, h, avg, cost, est, saving, cls="", tn=0, tk=0, priced=0) %}<tr{% if cls %} class="{{ cls }}"{% endif %}>
   <td class="st-p"><span class="st-n">{{ name }}{% if dc %}<span class="badge kind">DC</span>{% endif %}</span><span class="st-s">{{ n|num }} charge{{ 's' if n != 1 }} · {{ ((kwh - tk) / n)|num(1) if n else '—' }} {{ u.energy }} each{% if tn %} · {{ tn|num }} top-up{{ 's' if tn != 1 }}{% endif %}{% if avg %} · {{ avg|duration }} a session{% endif %}</span></td>
   <td class="r st-o">{{ n|num }}</td>
   <td class="r st-k"><b>{{ kwh|num }}</b><span class="st-bar" aria-hidden="true"><i style="width:{{ '%.0f'|format(kwh / s.total_kwh * 100 if s.total_kwh else 0) }}%"></i></span></td>
   <td class="r st-o">{{ ((kwh - tk) / n)|num(1) if n else '—' }}</td>
   <td class="r st-o">{{ hours(h) }}</td>
   <td class="r st-o">{{ avg|duration if avg else ('' if cls else '—') }}</td>
-  <td class="r">{% if cost %}{{ '≈' if est }}{{ cur }}{{ cost|num }}{% endif %}</td>
+  <td class="r">{% if cost or priced %}{{ '≈' if est }}{{ cur }}{{ cost|num }}{% endif %}</td>
   {{ saved_td(saving) }}
 </tr>{% endmacro %}
 {% set head = s.places[:12] %}{% set tail = s.places[12:] %}
@@ -51,9 +51,9 @@
   <h2 class="sec">Where {% call i.info('Saved') %}Against a {{ gas }} car covering the miles each place's charges added, at {{ gas }}'s price where and when. A dotted figure rests on some of the charges; hover it for which.{% endcall %}</h2>
   <table class="sites">
     <thead><tr><th>Place</th><th class="r st-o">Charges</th><th class="r">{{ u.energy }}</th><th class="r st-o">{{ u.energy }} each</th><th class="r st-o">Time</th><th class="r st-o" title="The average session">Session</th><th class="r">Cost</th><th class="r">Saved</th></tr></thead>
-    <tbody>{% for p in head %}{{ site_row(p.where|places, p.dc, p.charges, p.kwh, p.hours, p.avg_time, p.cost, p.estimate, p.saving, tn=p.get('topups', 0), tk=p.get('topup_kwh', 0)) }}{% endfor %}
-    {% if tail %}{{ site_row(tail|length ~ ' more places', false, tail|sum(attribute='charges'), tail|sum(attribute='kwh'), tail|sum(attribute='hours'), none, tail|sum(attribute='cost'), tail|selectattr('estimate')|list|length > 0, s.saving_tail, "st-more", tn=tail|sum(attribute='topups'), tk=tail|sum(attribute='topup_kwh')) }}{% endif %}</tbody>
-    {% if s.places|length > 1 %}<tfoot>{{ site_row('All', false, s.total_charges, s.total_kwh, s.places|sum(attribute='hours'), none, s.total_cost, s.estimate_cost, s.saving_all, "st-all", tn=s.get('total_topups', 0), tk=s.get('topup_kwh', 0)) }}</tfoot>{% endif %}
+    <tbody>{% for p in head %}{{ site_row(p.where|places, p.dc, p.charges, p.kwh, p.hours, p.avg_time, p.cost, p.estimate, p.saving, tn=p.get('topups', 0), tk=p.get('topup_kwh', 0), priced=p.get('priced')) }}{% endfor %}
+    {% if tail %}{{ site_row(tail|length ~ ' more places', false, tail|sum(attribute='charges'), tail|sum(attribute='kwh'), tail|sum(attribute='hours'), none, tail|sum(attribute='cost'), tail|selectattr('estimate')|list|length > 0, s.saving_tail, "st-more", tn=tail|sum(attribute='topups'), tk=tail|sum(attribute='topup_kwh'), priced=tail|selectattr('priced')|list) }}{% endif %}</tbody>
+    {% if s.places|length > 1 %}<tfoot>{{ site_row('All', false, s.total_charges, s.total_kwh, s.places|sum(attribute='hours'), none, s.total_cost, s.estimate_cost, s.saving_all, "st-all", tn=s.get('total_topups', 0), tk=s.get('topup_kwh', 0), priced=s.priced) }}</tfoot>{% endif %}
   </table>
 </section>
 <section class="group">

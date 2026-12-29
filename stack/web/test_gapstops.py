@@ -1,0 +1,60 @@
+"""Where a car stopped with no signal: the pure rules, and what the lists say of the stretch."""
+
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import daypage
+import gapstops
+
+TZ = ZoneInfo("America/Chicago")
+START = datetime(2026, 3, 1, 22, 0, 40, tzinfo=timezone.utc)  # 4:00:40 PM
+END = START + timedelta(hours=10)  # past midnight
+
+
+def test_a_clock_time_is_read_inside_the_stretch_only():
+    at = lambda text, end=END: gapstops.moment(text, START, end, TZ)  # noqa: E731
+    assert at("17:30") == datetime(2026, 3, 1, 17, 30, tzinfo=TZ)
+    assert at("16:00") is not None, "the minute the signal went"
+    assert at("01:15") == datetime(2026, 3, 2, 1, 15, tzinfo=TZ), "after midnight is the next day"
+    assert at("2026-03-01T18:00") == datetime(2026, 3, 1, 18, 0, tzinfo=TZ)
+    assert at("15:00") is None and at("03:00") is None and at("soon") is None and at("2026-03-05T18:00") is None
+
+
+def test_stops_keep_the_order_added_and_timed_ones_sort_among_themselves():
+    t = lambda h: datetime(2026, 3, 1, h, 0, tzinfo=TZ)  # noqa: E731
+    s = gapstops.add(None, "Lake", None, None, None)
+    s = gapstops.add(s, "Dinner", 39.8, -89.6, t(19))
+    s = gapstops.add(s, "Shop", 39.7, -89.6, t(17))
+    s = gapstops.add(s, "Park", None, None, None)
+    assert [x["name"] for x in s] == ["Lake", "Shop", "Dinner", "Park"]
+    assert [x["name"] for x in gapstops.remove(s, 1, "Shop")] == ["Lake", "Dinner", "Park"]
+    assert gapstops.remove(s, 1, "Lake") == s and gapstops.remove(s, 9, "Lake") == s, "an old page removes nothing else"
+    assert gapstops.arrivals("ALPHA", START, s) == [("ALPHA", 39.7, -89.6, t(17), t(17)), ("ALPHA", 39.8, -89.6, t(19), t(19))]
+    assert gapstops.arrivals("ALPHA", START, None) == []
+
+
+def test_a_stretch_with_no_signal_reads_offline_with_its_stops():
+    d = {"from": "Home", "to": "Work"}
+    assert daypage.drive_title(d) == "Home → Work"
+    assert daypage.drive_title(dict(d, no_signal=True, stops=None)) == "Offline"
+    assert daypage.drive_title(dict(d, no_signal=True, stops=[{"name": "Lake"}, {"name": "Shop"}])) == "Offline · Lake, Shop"
+
+
+def test_the_time_at_a_place_after_an_offline_stretch_is_at_the_place_the_signal_came_back():
+    import day
+
+    offline = {"kind": "drive", "title": "Offline · Lake", "from": "Home", "to": "Work", "no_signal": True, "start": START, "end": END}
+    before = {"kind": "parked", "title": "", "start": START - timedelta(hours=2), "end": START}
+    after = {"kind": "parked", "title": "", "start": END, "end": END + timedelta(hours=3)}
+    said = str(day.time_at_places([before, offline, after], before["start"], after["end"]))
+    assert "'Home'" in said and "'Work'" in said and "'Offline'" in said and "Driving" not in said and "Lake" not in said
+    assert day.day_totals([dict(offline, miles=6.0), dict(offline, no_signal=False, miles=4.0)], None)["drives"] == 1
+
+
+def test_an_offline_row_is_gray_and_a_drive_is_not():
+    from pathlib import Path
+
+    here = Path(__file__).parent
+    for name in ("drives", "day", "timeline"):
+        assert "offline=" in (here / "templates" / f"{name}.html").read_text()
+    assert ".row-off .row-title" in (here / "static" / "style.css").read_text()

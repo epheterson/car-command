@@ -204,11 +204,11 @@ def pieces(fx: list[dict]) -> tuple[list[tuple[int, int]], dict[int, dict]]:
     return out, gaps
 
 
-def plan_drives(states: list[dict], fixes: list[dict], charges: list[tuple[datetime, datetime]] = (), now: datetime | None = None) -> list[dict]:
+def plan_drives(states: list[dict], fixes: list[dict], charges: list[tuple[datetime, datetime]] = (), now: datetime | None = None, held: list[datetime] | None = None) -> list[dict]:
     """The drives these states and readings add up to, oldest first. Each has start, end,
     odometers and positions at both ends, miles, and `unlogged` ({"miles", "minutes"}) for the
     dead stretch just before it, if any. A drive still going, or that ended within SETTLE of
-    `now`, is left out."""
+    `now`, is left out, and its start added to `held`."""
     states = sorted(states, key=lambda s: s["first"])
     fixes = sorted((f for f in fixes if f["lat"] is not None and f["lon"] is not None), key=lambda f: f["at"])
     times = [f["at"] for f in fixes]
@@ -221,6 +221,8 @@ def plan_drives(states: list[dict], fixes: list[dict], charges: list[tuple[datet
             if seen and now - seen[-1] >= SILENCE:
                 seg, silent = dict(seg, end=seen[-1], open=False), True
         if seg["open"] or (now is not None and seg["end"] > now - SETTLE):
+            if held is not None:
+                held.append(seg["start"])
             continue
         fx = fixes[bisect.bisect_left(times, seg["start"] - EDGE) : bisect.bisect_right(times, seg["end"] + EDGE)]
         if len(fx) < 2:
@@ -476,7 +478,8 @@ def run(conn, vin: str, since: datetime, now: datetime | None = None, dry_run: b
         driveedits.lock(conn, vin)  # an edit and an import of this car wait for us, and we for them
         driveedits.unapply(conn, vin, since, now)  # the drives as the source had them; the edits go back on below
     states, fixes, charges, trips = load(conn, vin, lo, now)
-    wanted = [w for w in plan_drives(states, fixes, charges, now) if w["start"] >= since]
+    held: list[datetime] = []
+    wanted = [w for w in plan_drives(states, fixes, charges, now, held) if w["start"] >= since]
     recent = [t for t in trips if t["end"] is None or t["end"] >= since]
     actions = plan_changes(wanted, recent)
     gone = phantom_trips(recent, fixes, wanted, now)
@@ -489,7 +492,9 @@ def run(conn, vin: str, since: datetime, now: datetime | None = None, dry_run: b
         history.apply_trip_plan(conn, vin, actions)
         history.apply_car_on(conn, vin, since, now, car)
         driveedits.reapply(conn, vin)
-    actions += [{"do": "gap", "drive": g} for g in history.fill_gaps(conn, vin, since, dry_run, auto=True)]  # after the drives are right: a dead zone is the step between two of them
+    actions += [{"do": "gap", "drive": g} for g in history.fill_gaps(conn, vin, since, dry_run, auto=True, before=min(held, default=None))]
+    # after the drives are right: a dead zone is the step between two of them. Not past a drive held back above: one that
+    # came out of a dead zone still moving is not in `trips` yet, and its own miles would be filled as unseen.
     if not dry_run:
         conn.commit()
     return actions

@@ -49,6 +49,10 @@ MSG = {
     "pickcut": "Pick a reading to split at.",
     "stands": "This drive is part of a change you made; undo that first.",
     "dup": "That change is already made.",
+    "nostop": "Say where it stopped.",
+    "stoptime": "That time is outside the stretch with no signal.",
+    "stops": "That is as many stops as one stretch holds.",
+    "signal": "The car had signal on this drive.",
 }
 CODES = {v: k for k, v in MSG.items()}
 LOCK = 0x64726576  # the first half of the advisory lock an edit and an import both take for a car

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "_parts.html" as parts %}
-{% block title %}{{ car.name }} · {{ (('No signal' if car.status == 'Driving' else 'Offline') if car.get('offline') else state_word(car.status)[0]) }} · Car Command{% endblock %}
+{% block title %}{{ car.name }} · {{ ('Offline' if car.get('offline') else state_word(car.status)[0]) }} · Car Command{% endblock %}
 {% block head %}{% if car.lat and car.lon %}
 {% include "_maphead.html" %}
 {% endif %}{% endblock %}

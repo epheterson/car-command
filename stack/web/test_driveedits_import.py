@@ -88,9 +88,10 @@ def replay(lo, hi, trips=TRIPS):
     out.update(first=lo, last=hi, rows=1, charging_sessions=[], software=[], inside_temperatures=[], modes=[], charging_electrics=[])
     out["trips"] = [t for t in trips if t["destination_date"] >= lo and t["start_date"] <= hi]
     out["positions"] = [
-        (t["start_date"] + i * M, 39.0 + 0.001 * i, -89.0, 0.0, 70.0, t["start_odometer"] + i / 2, 30.0, "Driving")
+        (t["start_date"] + i * M, 39.0 + 0.001 * i, -89.0, 0.0, 70.0, t["start_odometer"] + i / 2, 30.0 if i < n else 0.0, "Driving")
         for t in out["trips"]
-        for i in range(int((t["destination_date"] - t["start_date"]) / M) + 1)
+        for n in [int((t["destination_date"] - t["start_date"]) / M)]  # parked by its last reading, as the exports have it
+        for i in range(n + 1)
     ]
     return out
 

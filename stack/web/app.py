@@ -52,6 +52,7 @@ import auth
 import passkeys
 import averages as averages_mod
 import billed
+import chargers
 import fees
 import mqtt_pub
 import lucidfields
@@ -171,6 +172,7 @@ import settingsform
 import zonelist
 import sources
 import connectors
+import gapstops
 import garageclose
 import garagelog
 import garagedoor
@@ -1238,7 +1240,8 @@ def place_arrivals() -> list[tuple]:
                               LEAD(start_date) OVER (PARTITION BY vin ORDER BY start_date) AS left_at
                        FROM trips t WHERE TRUE{driveedits.ABSORBED}) t
                    WHERE arrived IS NOT NULL AND lat IS NOT NULL""").fetchall()
-        return [(r["vin"], r["lat"], r["lon"], r["arrived"], r["left_at"]) for r in rows]
+            said = conn.execute(f"SELECT t.vin, t.start_date, g.stops FROM cc_gap_drives g JOIN trips t ON t.id = g.trip_id WHERE g.stops IS NOT NULL{driveedits.ABSORBED}").fetchall()
+        return [(r["vin"], r["lat"], r["lon"], r["arrived"], r["left_at"]) for r in rows] + [a for r in said for a in gapstops.arrivals(r["vin"], r["start_date"], r["stops"])]
 
     hidden = hidden_cars()  # left out of what is kept, not before: a car shown again has its stays at once
     return [a for a in cached("place_arrivals", 600, load) if a[0] not in hidden]
@@ -1826,7 +1829,7 @@ TRIP_SELECT = """
            t.start_position_latitude, t.start_position_longitude, t.destination_position_latitude, t.destination_position_longitude,
            sl.road AS start_road, sl.city AS start_city, dl.road AS dest_road, dl.city AS dest_city,
            f.level_start, f.level_end, NULLIF(f.temp_f, -999) AS temp_f, NULLIF(f.range_start, -999) AS range_start, NULLIF(f.range_end, -999) AS range_end,
-           NULLIF(f.max_mph, -1) AS max_mph, t.vin, v.name AS car_name, g.tag, g.note, x.fsd_miles, x.kwh AS summary_kwh, w.code AS weather_code, w.wind_kmh AS weather_wind_kmh, (mt.ref_id IS NOT NULL) AS by_hand, (gd.trip_id IS NOT NULL) AS no_signal, gd.note AS gap_note, COALESCE(gd.window_only, FALSE) AS gap_window,
+           NULLIF(f.max_mph, -1) AS max_mph, t.vin, v.name AS car_name, g.tag, g.note, x.fsd_miles, x.kwh AS summary_kwh, w.code AS weather_code, w.wind_kmh AS weather_wind_kmh, (mt.ref_id IS NOT NULL) AS by_hand, (gd.trip_id IS NOT NULL) AS no_signal, gd.note AS gap_note, COALESCE(gd.window_only, FALSE) AS gap_window, gd.stops,
            COALESCE(f.ground_hi_m, NULLIF(f.elev_max_m, -99999)) AS elev_max_m, COALESCE(f.ground_lo_m, NULLIF(f.elev_min_m, -99999)) AS elev_min_m,
            NULLIF(f.ground_climb_m, -1) AS ground_climb_m, f.ground_descent_m
     FROM trips t
@@ -1967,7 +1970,7 @@ def today_sql() -> str:
     thresholds and hidden rows as every list, so the Today line agrees with the lists."""
     return (
         "SELECT v.vin, COALESCE(d.drives, 0) AS drives, COALESCE(d.miles, 0) AS miles, COALESCE(ch.kwh, 0) AS kwh FROM vehicles v "
-        "LEFT JOIN (SELECT t.vin, COUNT(t.destination_odometer) AS drives, SUM(GREATEST(t.destination_odometer - t.start_odometer, 0)) AS miles FROM trips t "
+        "LEFT JOIN (SELECT t.vin, COUNT(t.destination_odometer) FILTER (WHERE NOT EXISTS (SELECT 1 FROM cc_gap_drives g WHERE g.trip_id = t.id)) AS drives, SUM(GREATEST(t.destination_odometer - t.start_odometer, 0)) AS miles FROM trips t "
         "WHERE t.start_date >= %(since)s" + moved_sql() + " GROUP BY t.vin) d ON d.vin = v.vin "
         "LEFT JOIN (SELECT c.vin, SUM(COALESCE(f.kwh, c.real_charged, 0)) AS kwh FROM charging_sessions c LEFT JOIN cc_charge_facts f ON f.session_id = c.id "
         "WHERE c.session_start_date >= %(since)s" + charged_sql() + " GROUP BY c.vin) ch ON ch.vin = v.vin"
@@ -2001,7 +2004,7 @@ def _finish_charge(r: dict, known: list[dict]) -> dict:
     # no end yet: still charging, or (days on) an end the logger never wrote; either way no energy to show
     r["open"] = r["session_start_date"] is not None and r["session_end_date"] is None
     r["live"] = r["open"] and r["session_start_date"] > datetime.now(timezone.utc) - OPEN_CHARGE_LIVE
-    r["cost_estimate"] = r.get("cost_source") == "average" and r.get("cost") is not None
+    r["cost_estimate"] = r.get("cost_source") in ("average", "charger") and r.get("cost") is not None
     r["mix"] = energypage.mix_bar(r) if r.get("at_home") else None  # stored beside the facts: nothing worked out here
     r["rate"] = energypage.rate_bar(r)
     return r
@@ -2072,6 +2075,23 @@ def rebuild_connector_drives() -> None:
                 LOG.info("charge start filled for %s: %s", vin[-4:], chargestart.line(f))
 
 
+def charger_places(lat: float, lon: float) -> list[dict] | None:
+    """The places around a fast charge on the owner's own map (chargers.learn); None when it did not answer."""
+    got = MAPS.candidates(lat, lon, 20)
+    return got["candidates"] if got and (got.get("candidates") or got.get("address")) else None
+
+
+def name_chargers() -> None:
+    """Once, at start: the chargers of fast charges priced before they were named (chargers.catch_up)."""
+    try:
+        with db() as conn:
+            n = chargers.catch_up(conn, charger_places)
+        if n:
+            LOG.info("chargers: %d past fast charges looked up", n)
+    except Exception as err:  # noqa: BLE001 - a page without the name is still right
+        LOG.warning("chargers: %s", err)
+
+
 def fill_missing_facts() -> None:
     """Facts for every finished drive and charge that has none. Runs in the recorder's thread; cheap when nothing is missing."""
     st = current_settings()
@@ -2085,7 +2105,7 @@ def fill_missing_facts() -> None:
         # passes below price them again a batch at a time.
         drain_reprices(conn, known)
         for v in conn.execute("SELECT vin FROM vehicles").fetchall():
-            fill_facts(conn, v["vin"], TZ, home, averages=averages_mod.active(), place_of=place_of, drive_filter=moved_sql(), **fast)
+            fill_facts(conn, v["vin"], TZ, home, averages=averages_mod.active(), place_of=place_of, drive_filter=moved_sql(), charger_of=charger_places, **fast)
         try:
             # finished days of tire pressure, a few hundred a tick (the Battery page's every-day chart)
             for v in conn.execute("SELECT vin FROM vehicles").fetchall():
@@ -4896,13 +4916,18 @@ def battery_block(v: dict, view: dict | None = None) -> dict:
         else None
     )
     firsts = {k: s[0][0] for k, s in (("level", level), ("range", rng), ("full", full), ("temp", temp)) if s}
-    life = lifetime_block(vin, **(view or {}))
+    charges = lifetime_rows(vin)
+    life = lifetime_block(vin, charges, **(view or {}))
+    measured = lifetime.measured(charges)
+    if full_chart:
+        full_chart["dots"] = lifetime.dots([p for p in measured if p[0] >= now - timedelta(days=90)], u, TZ)
     car = live_vehicle(vin)
     return {
         "car": car,
         "health": health_block(car, HEALTH.series.get(vin) or [], now),
         "chart": chart,
-        "full": None if life else full_chart,
+        "full": None if life and life["ready"] else full_chart,
+        "measured": measured[-1] if measured else None,
         "life": life,
         "firsts": firsts,
         "points": len(level),
@@ -4935,13 +4960,13 @@ def lifetime_rows(vin: str) -> list[tuple]:
     return [(r["at"], r["odometer"], r["full_range"], r["full_level"]) for r in rows]
 
 
-def lifetime_block(vin: str, by: str = "odo", loss: str = "best", start: float | None = None) -> dict | None:
+def lifetime_block(vin: str, charges: list[tuple], by: str = "odo", loss: str = "best", start: float | None = None) -> dict | None:
     """The battery's lifetime report (lifetime.py) and its chart, or None before three
-    charges qualify. `loss` is the row the headline follows; `start` a starting range in
+    charges qualify. `charges` are lifetime_rows; `loss` is the row the headline follows; `start` a starting range in
     display units."""
     u = units_mod.ACTIVE
     start_mi = u.to_stored_distance(start) if start else None
-    rep = lifetime.report(lifetime_rows(vin), start_mi)
+    rep = lifetime.report(charges, start_mi)
     if rep is None:
         return None
     versions = [(r["version"], r["seen_at"]) for r in software_history(vin)]
@@ -5041,6 +5066,8 @@ def drive_detail(request: Request, trip_id: int):
         keeper = driveedits.absorbed_by(conn, trip_id)
     if keeper is not None:  # taken in by a merge: it is part of that drive now
         return RedirectResponse(f"{request.scope.get('root_path', '')}/drives/{keeper}" + (f"?{request.url.query}" if request.url.query else ""), status_code=303)
+    for s in trip["stops"] or []:
+        s["at"] = datetime.fromisoformat(s["at"]) if s["at"] else None
     car = live_vehicle(trip["vin"])
     with db() as conn:
         pos = conn.execute(
@@ -5137,7 +5164,7 @@ def drive_detail(request: Request, trip_id: int):
         "a": trip["start_date"].timestamp(),
         "b": end.timestamp(),
         "kind": "drive",
-        "title": f"{trip['from']} → {trip['to']}",
+        "title": daypage.drive_title(trip),
         "figs": daypage.day_figs(daypage.as_drive(trip), units_mod.ACTIVE, cur),
     }
     chart = chartdata.drive_chart(trip["start_date"], end, levels, speeds, elev, watts, chartdata.run_series(rated_runs), chartdata.run_series(outside_runs), event, units_mod.ACTIVE, TZ, on=["speed"])
@@ -5290,6 +5317,28 @@ def detail_cost(session: dict, price_now, home=None) -> None:
         session["cost"], session["rate_plan"], session["cost_parts"], session["cost_source"] = priced["cost"], priced["plan"], parts, "plan"
 
 
+CHARGE_SAID = {"paid": "Saved.", "amount": "That is not an amount. Nothing was changed."}
+
+
+@site.post("/charges/{session_id}/paid")
+def charge_paid(request: Request, session_id: int, paid: str = Form(""), kwh: str = Form(""), vin: str = Form("")):
+    """The total typed from the charger's screen or a receipt, with its kWh where it gives them (chargers.pay)."""
+    session = charge(None, session_id)
+    if session is None:
+        raise HTTPException(404, "No such charge.")
+    said = "amount"
+    if session["session_start_date"] and session.get("cost_source") != "billed":
+        try:
+            total, energy = chargers.amount(paid, chargers.MAX_COST), chargers.amount(kwh, chargers.MAX_KWH)
+            with db() as conn:
+                chargers.pay(conn, session, total, energy or None)
+                conn.commit()
+            said = "paid"
+        except ValueError:
+            pass
+    return to_site(request, f"/charges/{session_id}?said={said}" + (f"&vin={vin}" if vin else ""))
+
+
 @site.get("/charges/{session_id}", response_class=HTMLResponse)
 def charge_detail(request: Request, session_id: int):
     session = charge(None, session_id)
@@ -5348,18 +5397,17 @@ def charge_detail(request: Request, session_id: int):
     chart = chartdata.charge_chart(
         start,
         window_end,
-        run_points(kws, start, window_end),
-        chartdata.run_series(level_runs),
-        chartdata.run_series(rated_runs),
-        # runs, clipped to the charge: a value held since an earlier session starts before this one
-        run_points([(f, lst, v) for f, lst, v, _a in electrics], start, window_end),
-        run_points([(f, lst, a) for f, lst, _v, a in electrics], start, window_end),
+        kws,
+        level_runs,
+        rated_runs,
+        [(f, lst, v) for f, lst, v, _a in electrics],
+        [(f, lst, a) for f, lst, _v, a in electrics],
         event,
         units_mod.ACTIVE,
         TZ,
-        outside=chartdata.run_series(outside_runs),
+        outside=outside_runs,
         # range going in an hour: the power over this car's kWh per rated mile
-        rate=[(t, kw / k) for t, kw in run_points(kws, start, window_end) if kw is not None] if k else [],
+        rate=[(f, lst, kw / k) for f, lst, kw in kws if kw is not None] if k else [],
         on=["level"],
     )
     with db() as conn:
@@ -5388,9 +5436,13 @@ def charge_detail(request: Request, session_id: int):
     if session.get("cost_source") == "billed" and session.get("session_start_date"):
         with db() as conn:
             bill = billed.invoice_for(conn, session["vin"], session["session_start_date"])
+    with db() as conn:
+        charger = chargers.shown(conn, session)
     return page(
         request,
         "charge.html",
+        charger=charger,
+        said=CHARGE_SAID.get(request.query_params.get("said") or ""),
         car=car,
         session=session,
         near=near,
@@ -5507,7 +5559,7 @@ def route_table(vin: str | None, days: int | None) -> dict:
     def load():
         since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
         known = places()
-        ds = drives_light(vin, since)
+        ds = [d for d in drives_light(vin, since) if not d["no_signal"]]
         for d in ds:
             d["start_place"] = place_for(d["start_position_latitude"], d["start_position_longitude"], known)
             d["end_place"] = place_for(d["destination_position_latitude"], d["destination_position_longitude"], known)
@@ -5862,16 +5914,18 @@ def place_merge_preview(place_id: int, other: list[int] = Query(...)):
 
 
 @site.get("/places/search")
-def places_search(q: str = "", lat: float | None = None, lon: float | None = None):
+def places_search(q: str = "", lat: float | None = None, lon: float | None = None, mine: bool = False):
     """Suggestions for a typed address, from the local maps add-on's own index only: the
     text is never sent to a public geocoder. Without the add-on there are none, and the
-    page says so."""
+    page says so. `mine` puts the saved places that match first, add-on or not."""
+    typed = q.strip().lower()
+    own = [{"label": p["name"], "city": "", "kind": "saved", "lat": p["latitude"], "lon": p["longitude"]} for p in named_places() if typed in p["name"].lower()][:4] if mine and len(typed) >= 2 else []
     if not _maps_on():
-        return {"results": [], "available": False}
+        return {"results": own, "available": mine}
     if lat is not None and lon is not None and not (-90 <= lat <= 90 and -180 <= lon <= 180):
         lat = lon = None
     raw = MAPS.search(q[:100], lat, lon) if len(q.strip()) >= 2 else {"results": [], "built": True}
-    return {"results": ((raw or {}).get("results") or [])[:8], "available": raw is not None and raw.get("built", True) is not False}
+    return {"results": (own + ((raw or {}).get("results") or []))[:8], "available": bool(own) or raw is not None and raw.get("built", True) is not False}
 
 
 def _valid_icon(icon: str | None) -> str | None:
@@ -6242,6 +6296,49 @@ def drive_include(request: Request, trip_id: int, at: str = Form(""), vin: str =
         drive_for_edit(conn, trip_id)
         said = driveedits.MSG["pick"] if when is None else driveedits.take_back(conn, trip_id, when)
         return drive_edited(request, trip_id, vin, conn, said)
+
+
+# Where a car stopped while it had no signal (gapstops): added and removed one at a time on the stretch's page.
+def gap_stops(conn, trip_id: int) -> dict | None:
+    return conn.execute("SELECT g.stops, t.start_date, t.destination_date FROM cc_gap_drives g JOIN trips t ON t.id = g.trip_id WHERE t.id = %s FOR UPDATE", (trip_id,)).fetchone()
+
+
+def keep_stops(conn, trip_id: int, stops: list[dict]) -> None:
+    conn.execute("UPDATE cc_gap_drives SET stops = %s WHERE trip_id = %s", (json.dumps(stops) if stops else None, trip_id))
+
+
+@site.post("/drives/{trip_id}/stops")
+def drive_stop_add(request: Request, trip_id: int, place: str = Form(""), at_lat: str = Form(""), at_lon: str = Form(""), time: str = Form(""), vin: str = Form("")):
+    name = " ".join(place.split())[:120]
+    saved = place_named(name)
+    lat, lon = (saved["latitude"], saved["longitude"]) if saved else (_float_or_none(at_lat), _float_or_none(at_lon))
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        lat = lon = None
+    with db() as conn:
+        drive_for_edit(conn, trip_id)
+        gap, said = gap_stops(conn, trip_id), None
+        at = gapstops.moment(time, gap["start_date"], gap["destination_date"], TZ) if gap and time else None
+        if gap is None:
+            said = driveedits.MSG["signal"]
+        elif not name:
+            said = driveedits.MSG["nostop"]
+        elif time and at is None:
+            said = driveedits.MSG["stoptime"]
+        elif len(gap["stops"] or []) >= gapstops.MOST:
+            said = driveedits.MSG["stops"]
+        else:
+            keep_stops(conn, trip_id, gapstops.add(gap["stops"], saved["name"] if saved else name, lat, lon, at))
+        return drive_edited(request, trip_id, vin, conn, said)
+
+
+@site.post("/drives/{trip_id}/stops/remove")
+def drive_stop_remove(request: Request, trip_id: int, i: int = Form(-1), name: str = Form(""), vin: str = Form("")):
+    with db() as conn:
+        drive_for_edit(conn, trip_id)
+        gap = gap_stops(conn, trip_id)
+        if gap:
+            keep_stops(conn, trip_id, gapstops.remove(gap["stops"], i, name))
+        return drive_edited(request, trip_id, vin, conn, None)
 
 
 @site.post("/charges/{session_id}/hide")
@@ -6694,6 +6791,7 @@ def settings_render(request: Request, section: str, **extra) -> HTMLResponse:
             vault_ready=VAULT.ready,
             vault_problem=VAULT.problem,
             kinds=sources.KINDS,
+            lucid_regions=sources.LUCID_REGIONS,
             cc_catalogue=connectors.CATALOGUE,
             cc_groups=connectors.GROUPS,
             # the token file's row: no Lucid account in the app, and a car on the connector no other brand's account claims
@@ -7403,8 +7501,11 @@ def source_add(request: Request, form: FormData = Depends(posted)):
         email, password = (form.get("email") or "").strip(), form.get("password") or ""
         if not email or not password:
             return refuse(400, "The Lucid account's e-mail and password, both.")
+        region = form.get("region") or "us"
+        if region not in sources.LUCID_REGIONS:
+            return refuse(400, "Pick the account's region from the list.")
         with db() as conn:
-            sources.add(conn, VAULT, "lucid", None, "Lucid", {"pending": True}, json.dumps({"email": email, "password": password}))
+            sources.add(conn, VAULT, "lucid", None, "Lucid", {"pending": True, **({"region": region} if region != "us" else {})}, json.dumps({"email": email, "password": password}))
             sources.bump(conn)
             conn.commit()
         return to_site(request, "/settings/cars#accounts")
@@ -10157,7 +10258,12 @@ def settings_save(request: Request, section: str, form: FormData = Depends(poste
     if section not in settingsform.LABELS or section == "access":
         raise HTTPException(404, "No such settings page.")
     was = current_settings()
-    values = settingsform.parse(section, form, was, channels=recorder.channels(), kinds=notify_mod.KINDS)
+    try:
+        values = settingsform.parse(section, form, was, channels=recorder.channels(), kinds=notify_mod.KINDS, today=datetime.now(TZ).date())
+    except settingsform.BadPlan as err:
+        r = settings_render(request, section, form_error=str(err), typed={k: str(v) for k, v in form.items() if k != auth.CSRF_FIELD})
+        r.status_code = 400
+        return r
     if section == "commands":
         raised = settingsform.raises_power(values, was)
         if raised and not may_change_confirming(request):
@@ -10759,7 +10865,7 @@ def summarize_sql(vin: str | None, by: str, since: datetime | None, until: datet
     with db() as conn:
         d = conn.execute(
             f"""
-            SELECT date_trunc('{trunc}', t.start_date AT TIME ZONE %s)::date AS period, COUNT(*) AS drives,
+            SELECT date_trunc('{trunc}', t.start_date AT TIME ZONE %s)::date AS period, COUNT(*) FILTER (WHERE gd.trip_id IS NULL) AS drives,
                    COALESCE(SUM(t.destination_odometer - t.start_odometer), 0) AS miles,
                    COALESCE(SUM(CASE WHEN gd.window_only THEN 0 ELSE EXTRACT(EPOCH FROM (t.destination_date - t.start_date)) END) / 3600, 0) AS drive_h,
                    COALESCE(SUM({DRIVE_KWH_SQL}), 0) AS used_kwh,
@@ -12815,6 +12921,8 @@ async def lifespan(_app: FastAPI):
     async def geocode_loop():
         # The map's cells and finished bodies, kept warm from here on (warm_driveprints)
         threading.Thread(target=warm_driveprints, daemon=True, name="driveprints").start()
+        if MAPS.base:
+            threading.Thread(target=name_chargers, daemon=True, name="chargers").start()
         # Every minute: local maps first, the public Nominatim only if Settings > Maps
         # allows it, otherwise nothing is looked up at all. A rate that matters only to
         # the public server (one lookup a second) relaxes once a local one answers.

@@ -38,11 +38,11 @@ No API. In **Discussions › Categories** (the pencil):
 |---|---|---|---|
 | Announcements | Announcement | maintainers | releases and anything every install should know |
 | Q&A | Question and answer | anyone | setup, which source to use, what a figure means (the issue chooser sends questions here) |
-| Ideas | Open-ended | anyone | features before they are issues (the roadmap links here) |
+| Ideas | Open-ended | anyone | features before they are issues |
 | Show and tell | Open-ended | anyone | screenshots of your garage, a make that works through CarConnectivity |
 | Sources | Open-ended | anyone | one thread per make and source: what works, what does not |
 
-Delete **General** and **Polls**. Keep the slugs `q-a`, `ideas` and `show-and-tell`: `.github/ISSUE_TEMPLATE/config.yml` and `docs/roadmap.md` link to them. Pin a welcome post in Announcements that points at the README's quick start and `make demo`.
+Delete **General** and **Polls**. Keep the slugs `q-a`, `ideas` and `show-and-tell`: `.github/ISSUE_TEMPLATE/config.yml` links to them. Pin a welcome post in Announcements that points at the README's quick start and `make demo`.
 
 ## 5. Code security
 
@@ -164,13 +164,6 @@ After the first release run:
 ## 10. The first release
 
 - Pushing the snapshot's main (version `0.1.0`) runs `release.yml`: tag, image, and a draft release. If it did not start (a repository made public after the push, or Actions turned on later), run it from Actions. Make the package public (above), check the image, then publish the draft.
-
-- Pin the roadmap: open an issue titled "Roadmap" with `docs/roadmap.md` as its body, then pin it.
-
-  ```sh
-  url=$(gh issue create --repo "$R" --title "Roadmap" --body-file docs/roadmap.md --label enhancement)
-  gh issue pin "$url"
-  ```
 
 - The Scorecard badge in the README shows a score from the first run of `scorecard.yml` on main (it publishes only from the default branch of a public repository). Run it by hand once the settings above are in, so the first score counts them: `gh workflow run scorecard.yml --repo "$R"`.
 - Then, once there are stars worth charting, add this block to the README before Credits:

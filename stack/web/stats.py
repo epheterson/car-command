@@ -6,6 +6,7 @@ from collections import OrderedDict
 from datetime import date, datetime, timedelta
 
 from cost import rates_at, role_costs, version_at
+from daypage import drive_title
 from units import drive_kwh
 
 
@@ -86,7 +87,7 @@ def summarize(drives: list[dict], charges: list[dict], by: str, tz, capacity_kwh
         r["added_kwh"] += c.get("kwh") or 0.0
         r["cost"] += c.get("cost") or 0.0
         r["priced"] += c.get("cost") is not None
-        if c.get("cost_source") == "average" or c.get("cost_estimate"):
+        if c.get("cost_source") in ("average", "charger") or c.get("cost_estimate"):
             r["avg_cost"] += c.get("cost") or 0.0
     out = []
     for r in sorted(rows.values(), key=lambda x: x["period"], reverse=True):
@@ -165,10 +166,10 @@ def calendar_grid(drives: list[dict], charges: list[dict], window: dict, tz, wee
 
     for dr in drives:
         c = cell(dr["start_date"].astimezone(tz).date())
-        c["drives"] += 1
+        c["drives"] += not dr.get("no_signal")
         c["miles"] += dr.get("miles") or 0.0
         k = car(c, dr.get("vin"))
-        k["drives"] += 1
+        k["drives"] += not dr.get("no_signal")
         k["miles"] += dr.get("miles") or 0.0
     for ch in charges:
         kind = charge_kind(ch)
@@ -305,7 +306,8 @@ def timeline_days(drives: list[dict], charges: list[dict], software: list[dict],
                 "vin": d.get("vin"),
                 "car": d.get("car_name"),
                 "id": d["id"],
-                "title": f"{d.get('from', '?')} → {d.get('to', '?')}",
+                "title": drive_title(d),
+                "no_signal": d.get("no_signal"),
                 "miles": d.get("miles"),
                 "duration": d.get("duration"),
                 "end": d.get("destination_date"),
@@ -379,11 +381,14 @@ def charging_summary(charges: list[dict]) -> dict:
             charging_now += 1  # no energy yet: in no count, total or average
             continue
         where = c.get("where") or "Unnamed spot"
-        p = by_place.setdefault(where, {"where": where, "charges": 0, "topups": 0, "topup_kwh": 0.0, "kwh": 0.0, "cost": 0.0, "gained": 0.0, "hours": 0.0, "dc": 0, "at_home": bool(c.get("at_home"))})
+        p = by_place.setdefault(
+            where, {"where": where, "charges": 0, "topups": 0, "topup_kwh": 0.0, "kwh": 0.0, "cost": 0.0, "priced": 0, "gained": 0.0, "hours": 0.0, "dc": 0, "at_home": bool(c.get("at_home"))}
+        )
         p["kwh"] += c.get("kwh") or 0.0
         p["cost"] += c.get("cost") or 0.0
         if c.get("cost") is not None:
             priced += 1
+            p["priced"] += 1
         if c.get("cost_source") == "average" and c.get("cost") is not None:
             p["estimate"] = True
             estimate += c["cost"]
@@ -489,7 +494,7 @@ def tou_split(charges: list[dict]) -> dict:
         "off_peak_share": off["share"],
         # What the energy drawn outside the cheap hours cost above what it would have
         # cost inside them. None when there is no off-peak rate to compare against.
-        "excess": (got["part_peak"]["cost"] + got["peak"]["cost"] - dearer * off["rate"]) if off["rate"] and dearer else None,
+        "excess": (got["part_peak"]["cost"] + got["peak"]["cost"] - dearer * off["rate"]) if off["rate"] is not None and dearer else None,
         "peak_multiple": (got["peak"]["rate"] / off["rate"]) if off["rate"] and got["peak"]["rate"] else None,
     }
 

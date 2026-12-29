@@ -182,3 +182,12 @@ def test_a_town_after_a_comma_narrows_it(searchable):
 
 def test_typed_wildcards_are_text(searchable):
     assert searchable.search("%%", 39.80, -89.65) == [] and searchable.search("e_m", 39.80, -89.65) == []
+
+
+def test_a_charging_station_is_one_whatever_it_is_filed_under_and_by_its_network_when_unnamed(tmp_path):
+    seq = tmp_path / "chargers.geojsonseq"
+    point = lambda i, lat, **tags: json.dumps({"type": "Feature", "id": i, "geometry": {"type": "Point", "coordinates": [-89.65, lat]}, "properties": tags})  # noqa: E731
+    seq.write_text("\n".join([point("n1", 39.8, name="Alpha Charging", shop="convenience", amenity="charging_station"), point("n2", 39.8005, amenity="charging_station", network="Bravo Power")]))
+    build(seq, tmp_path / "c.sqlite")
+    got = [(c["name"], c["kind"]) for c in Places(tmp_path / "c.sqlite").candidates(39.8, -89.65)]
+    assert got == [("Alpha Charging", "charging station"), ("Bravo Power", "charging station")]

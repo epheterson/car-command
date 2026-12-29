@@ -16,6 +16,8 @@ def daily_summary_text(name: str, day: date, breakdown: dict | None, drives: lis
     if not drives and not charges and not (breakdown and breakdown.get("known_h", 0) > 0):
         return None
     lines = [f"{name}, {day:%A %b %-d}:"]
+    offline = sum(d.get("miles") or 0 for d in drives if d.get("no_signal"))
+    drives = [d for d in drives if not d.get("no_signal")]
     if drives:
         miles = sum(d.get("miles") or 0 for d in drives)
         mins = sum((d["duration"].total_seconds() / 60) for d in drives if d.get("duration"))
@@ -24,6 +26,8 @@ def daily_summary_text(name: str, day: date, breakdown: dict | None, drives: lis
         lines.append(f"- {len(drives)} drive{'s' if len(drives) != 1 else ''}, {units.dist_text(miles, 1)} in {_n(mins)} min" + (f", {_n(drop)}% of battery." if used else "."))
     else:
         lines.append("- No drives.")
+    if offline:
+        lines.append(f"- {units.dist_text(offline, 1)} more with no signal.")
     if charges:
         kwh = sum(c.get("kwh") or 0 for c in charges)
         cost = sum(c.get("cost") or 0 for c in charges)

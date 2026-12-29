@@ -128,7 +128,7 @@ class Vault:
         return self.open(blob, kind, sid), None
 
 
-def make(tmp_path, db, sign_in=lambda e, p: "rt-new", env=None, **kw):
+def make(tmp_path, db, sign_in=lambda e, p, r: "rt-new", env=None, **kw):
     tpl = tmp_path / "t.json"
     tpl.write_text('{"connectors": ${CC_CONNECTORS_JSON}}')
     children = []
@@ -165,6 +165,15 @@ def test_a_sign_in_keeps_the_token_and_drops_the_password(tmp_path):
     assert len(children) == 1 and s.running["from"] == "app", "signed in before the first start, so it starts on the new token"
 
 
+def test_the_region_picked_at_sign_in_is_used_there_and_by_the_connector(tmp_path):
+    db = DB(rows=[{"id": 7, "config": {"pending": True, "region": "eu"}, "secret": b"sealed:" + json.dumps({"email": "o@x", "password": "pw"}).encode(), "enabled": True}])
+    asked = []
+    s, _ = make(tmp_path, db, sign_in=lambda e, p, r: asked.append(r) or "rt-new")
+    s.start()
+    assert asked == ["eu"] and json.loads(db.updates[0][1][1]) == {"region": "eu", "pending": False}
+    assert json.loads((tmp_path / "c.json").read_text())["connectors"][0]["config"]["region"] == "eu"
+
+
 def test_a_token_that_arrives_later_restarts_carconnectivity_once(tmp_path):
     db = DB()
     s, children = make(tmp_path, db)
@@ -193,7 +202,7 @@ def test_only_the_geocoder_choice_changing_restarts_the_connector_once(tmp_path,
 
 
 def test_a_failed_sign_in_keeps_nothing_secret(tmp_path, caplog):
-    def refused(email, password):
+    def refused(email, password, r):
         raise RuntimeError(f"UNAUTHENTICATED for {email} / {password}")
 
     db = DB(rows=[{"id": 7, "config": {"pending": True}, "secret": b"sealed:" + json.dumps({"email": "o@x", "password": "pw-lucid-9"}).encode(), "enabled": True}])
@@ -288,7 +297,7 @@ def test_a_sign_in_the_connector_cannot_open_is_kept_for_a_restart_and_never_tri
 
     for vault in (NoOpen(), type("NotReady", (Vault,), {"ready": False})()):
         db = DB(rows=[dict(pending)])
-        s, children = make(tmp_path, db, sign_in=lambda e, p: tried.append(e) or "rt")
+        s, children = make(tmp_path, db, sign_in=lambda e, p, r: tried.append(e) or "rt")
         s.vault = vault
         s.start()
         sql, args = db.updates[0]
@@ -300,7 +309,7 @@ def test_a_sign_in_the_connector_cannot_open_is_kept_for_a_restart_and_never_tri
         assert len(db.updates) == 1, "not tried again every tick"
     assert tried == [], "no sign-in with empty credentials"
     db.rows[0]["secret"] = b"sealed:" + json.dumps({"email": "o@x", "password": "pw"}).encode()
-    s, _ = make(tmp_path, db, sign_in=lambda e, p: tried.append(e) or "rt-after-restart")
+    s, _ = make(tmp_path, db, sign_in=lambda e, p, r: tried.append(e) or "rt-after-restart")
     s.start()
     assert tried == ["o@x"], "a restart (with the right key) tries it again"
 

@@ -62,6 +62,35 @@ def test_the_time_of_use_split_answers_the_question_a_bill_asks():
     assert round(sum(p["kwh"] for p in out), 1) == 100.0
 
 
+def test_free_off_peak_hours_are_a_price_not_a_missing_one():
+    """Issue #57: a plan that charges nothing off-peak. What peak cost over it is the whole of it."""
+    import cost
+    from datetime import datetime, timezone
+
+    from stats import tou_split
+
+    was = cost._ACTIVE
+    cost.use_plan(cost.compile_rows("Home", [{"from": "2026-01-01", "off_peak": 0.0, "part_peak": 0.0, "peak": 0.25}], []))
+    try:
+        t = datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
+        split = tou_split([{"at_home": True, "session_start_date": t, "off_peak_kwh": 40.0, "part_peak_kwh": 0.0, "peak_kwh": 4.0}])
+    finally:
+        cost._ACTIVE = was
+    assert split["periods"][0]["rate"] == 0.0 and split["excess"] == 1.0
+
+
+def test_a_place_counts_its_free_charges_as_priced():
+    from datetime import datetime, timezone
+
+    from stats import charging_summary
+
+    t = datetime(2026, 3, 1, 8, 0, tzinfo=timezone.utc)
+    got = charging_summary(
+        [{"where": "Home", "session_start_date": t, "session_end_date": t, "kwh": 20.0, "cost": 0.0}, {"where": "Lake", "session_start_date": t, "session_end_date": t, "kwh": 9.0, "cost": None}]
+    )
+    assert {p["where"]: p["priced"] for p in got["places"]} == {"Home": 1, "Lake": 0}, "free is a price; Lake has none"
+
+
 def test_no_split_is_shown_when_nothing_was_priced():
     from stats import tou_split
 

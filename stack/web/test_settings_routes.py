@@ -271,6 +271,17 @@ def test_signing_in_to_lucid_seals_it_for_the_connector_and_never_shows_it(bare,
     assert "Signing in" in client.get("/settings/cars").text
 
 
+def test_a_lucid_account_outside_the_us_keeps_its_region(bare, client, kept):  # noqa: F811
+    import json
+
+    store, _ = kept
+    assert '<option value="eu">Europe</option>' in client.get("/settings/cars").text
+    sign_in = {"kind": "lucid", "email": "owner@example.com", "password": "hunter-lucid-1"}
+    assert client.post("/settings/sources", data=form(bare, {**sign_in, "region": "mars"})).status_code == 400 and not store.rows
+    client.post("/settings/sources", data=form(bare, {**sign_in, "region": "eu"}), follow_redirects=False)
+    assert json.loads(store.rows[0]["config"]) == {"pending": True, "region": "eu"}
+
+
 def test_adding_another_brand_lands_on_cars_and_the_rows_poll_until_it_is_done(bare, client, kept):  # noqa: F811
     r = client.post("/settings/sources", data=form(bare, {"kind": "carconnectivity", "connector": "cupra", "username": "a@example.com", "password": "pw-cupra-1"}), follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("/settings/cars")
@@ -625,3 +636,10 @@ def test_a_malformed_env_token_is_a_notice_not_a_working_car(bare, client, kept,
     page = client.get("/settings/cars").text
     assert 'class="notice warn"' in page and "TESLAFI_TOKENS in stack/.env: entry 1 of 1 is not a token or VIN:token" in page
     assert "faketoken" not in page and "Comet" not in page and "from .env" not in page and "Move into the app" not in page, "no phantom source from it"
+
+
+def test_a_price_that_makes_no_plan_is_refused_and_kept_on_the_page(bare, client, saved):  # noqa: F811
+    r = client.post("/settings/money", data=form(bare, {"plan": "Night </script>", "from0": "", "off0": "", "part0": "", "peak0": "0.5", "dc_price": "0.4"}))
+    assert r.status_code == 400 and saved == [], "nothing is half saved"
+    assert "Not saved. Add the off-peak price." in r.text and "Saved.</p>" not in r.text
+    assert '"peak0": "0.5"' in r.text and "Night </script>" not in r.text, "what was typed comes back, as data"

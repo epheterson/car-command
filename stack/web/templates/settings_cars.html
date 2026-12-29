@@ -112,6 +112,7 @@
         {{ noconn() }}{{ paneerr('add-lucid') }}
         <div class="set-row stack"><label class="set-l" for="add-lu-email">Lucid email</label><input class="field wide" id="add-lu-email" type="email" name="email" autocomplete="username" required></div>
         <div class="set-row stack"><label class="set-l" for="add-lu-pw">Password</label><input class="field wide" id="add-lu-pw" type="password" name="password" autocomplete="current-password" required></div>
+        <div class="set-row"><label class="set-l" for="add-lu-region">Region</label><div class="set-c"><select class="sel" id="add-lu-region" name="region">{% for v, l in (lucid_regions or {}).items() %}<option value="{{ v }}"{% if source_pane == 'add-lucid' and (source_typed or {}).get('region') == v %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></div></div>
         <div class="acts">{% if connector %}<span class="muted small">Waiting for CarConnectivity</span>{% endif %}<button type="submit" class="btn primary" {% if not vault_ready or connector %}disabled{% endif %}>Sign in</button></div></form>
     </details>
     <details class="set-x" id="add-tesla"><summary class="set-row"><span class="set-l">Tesla<span class="set-s">Direct, with your own developer app</span></span></summary>

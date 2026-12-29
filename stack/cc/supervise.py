@@ -68,12 +68,13 @@ def _span(seconds: float) -> str:
     return f"{round(seconds / 3600)} hours" if seconds >= 7200 else f"{round(seconds / 60)} minutes" if seconds >= 120 else f"{int(seconds)} seconds"
 
 
-def default_connectors(token_path: str, env) -> str:
+def default_connectors(token_path: str, env, region: str | None = None) -> str:
     """The Lucid block: the token file and the polling rates. Commands are on in the connector
     (0.2.0 and later; older ones ignore the key): Settings › Commands on the site is the switch,
     and nothing reaches the connector's command paths but the site."""
     idle, driving = env.get("CC_POLL_IDLE_S") or "60", env.get("CC_POLL_DRIVING_S") or "15"
-    return f'[{{"type":"lucid","config":{{"refresh_token_file":"{token_path}","interval":{idle},"driving_interval":{driving},"log_level":"info","api_log_level":"error","commands":true}}}}]'
+    where = f'"region":"{region}",' if region else ""  # only when it is not the US; connector 0.5.1 and later read it
+    return f'[{{"type":"lucid","config":{{"refresh_token_file":"{token_path}",{where}"interval":{idle},"driving_interval":{driving},"log_level":"info","api_log_level":"error","commands":true}}}}]'
 
 
 def cc_blocks(cc_rows: list[dict], installed=lambda config: True) -> list[tuple[int, dict]]:
@@ -114,7 +115,7 @@ def desired(rows: list[dict], env, app_token_path: str, cc_rows: list[dict] = ()
                 token = json.loads(r["plain"])["refresh_token"]
             except (ValueError, KeyError, TypeError):
                 continue
-            out = {"connectors": default_connectors(app_token_path, env), "token": token, "from": "app"}
+            out = {"connectors": default_connectors(app_token_path, env, r["config"].get("region")), "token": token, "from": "app"}
             break
         if out is None:
             # No Lucid token anywhere: no Lucid block to fail on a missing file. With no other brand
@@ -439,34 +440,38 @@ class Supervisor:
         Lucid has refused it. A sign-in this key cannot open is kept, marked, for a restart."""
         plain = self._open(conn, row, "lucid")
         cur = conn.cursor()
+        region = row["config"].get("region")
+        kept = {"region": region} if region else {}
         if not plain:
             # Not the user's password: this container cannot read what the site sealed. Say so,
             # keep it (the key may be what is wrong), and do not try a login with nothing.
             cur.execute(
                 "UPDATE cc_sources SET config = %s, last_error = %s, updated_at = now() WHERE id = %s",
                 (
-                    json.dumps({"pending": True, "locked": True}),
+                    json.dumps({**kept, "pending": True, "locked": True}),
                     "The connector cannot open this sign-in: it has no CC_SECRET_KEY, or a different one from the site's. Add the key to .env (make secret-key) and restart the connector; the sign-in is kept and tried again then.",
                     row["id"],
                 ),
             )
-            row.update(config={"pending": True, "locked": True})
+            row.update(config={**kept, "pending": True, "locked": True})
             conn.commit()
             LOG.warning("Lucid: a sign-in is waiting but CC_SECRET_KEY cannot open it; kept for a restart with the right key")
             return
         creds = json.loads(plain)
         try:
-            token = self.sign_in(creds.get("email", ""), creds.get("password", ""))
+            token = self.sign_in(creds.get("email", ""), creds.get("password", ""), region or "us")
             sealed = self.vault.seal(json.dumps({"refresh_token": token}), "lucid", row["id"])
-            cur.execute("UPDATE cc_sources SET secret = %s, config = %s, last_ok_at = now(), last_error = NULL, updated_at = now() WHERE id = %s", (sealed, json.dumps({"pending": False}), row["id"]))
-            row.update(secret=sealed, config={"pending": False})
+            cur.execute(
+                "UPDATE cc_sources SET secret = %s, config = %s, last_ok_at = now(), last_error = NULL, updated_at = now() WHERE id = %s", (sealed, json.dumps({**kept, "pending": False}), row["id"])
+            )
+            row.update(secret=sealed, config={**kept, "pending": False})
             LOG.info("Lucid: signed in; the refresh token is kept, the password is not")
         except Exception as err:  # noqa: BLE001 - say what kind of failure, never the credentials
             cur.execute(
                 "UPDATE cc_sources SET secret = NULL, config = %s, last_error = %s, updated_at = now() WHERE id = %s",
-                (json.dumps({"pending": False}), lucid_failure(err), row["id"]),
+                (json.dumps({**kept, "pending": False}), lucid_failure(err), row["id"]),
             )
-            row.update(secret=None, config={"pending": False})
+            row.update(secret=None, config={**kept, "pending": False})
             LOG.warning("Lucid: sign-in failed (%s); nothing kept", lucid_code(err) or type(err).__name__)
         conn.commit()
 
@@ -720,13 +725,14 @@ class _Vault:
         return sealing.open_row(self._f, blob, kind, sid)
 
 
-def _sign_in(email: str, password: str) -> str:
+def _sign_in(email: str, password: str, region: str = "us") -> str:
     import asyncio
 
     from lucidmotors import LucidAPI
+    from lucidmotors.const import Region
 
     async def go():
-        async with LucidAPI() as api:
+        async with LucidAPI(region=Region(region)) as api:
             await api.login(email, password)
             if not api.refresh_token:
                 raise RuntimeError("no refresh token came back")

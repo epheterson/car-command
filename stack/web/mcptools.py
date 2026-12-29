@@ -223,6 +223,8 @@ def drive_row(r: dict, tz, scope: Scope, cur: str) -> dict:
     }
     if r.get("tag"):
         row["tag"] = r["tag"]
+    if r.get("no_signal"):
+        row["offline"] = True  # miles driven with no signal: perhaps more than one drive, its ends only where the signal went and came back
     if scope.coords:
         row["start_at"] = [r.get("start_position_latitude"), r.get("start_position_longitude")]
         row["end_at"] = [r.get("destination_position_latitude"), r.get("destination_position_longitude")]

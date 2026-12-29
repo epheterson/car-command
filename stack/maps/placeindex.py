@@ -47,6 +47,9 @@ def _index_feature(con: sqlite3.Connection, f: dict) -> None:
     if not g:
         return
     name = p.get("name")
+    charger = p.get("amenity") == "charging_station"
+    if charger:
+        name = name or p.get("network") or p.get("brand") or p.get("operator")
     if p.get("boundary") == "administrative" and name and g["type"] in ("Polygon", "MultiPolygon"):
         a, b, c, d = bbox(g)
         con.execute(
@@ -61,7 +64,7 @@ def _index_feature(con: sqlite3.Connection, f: dict) -> None:
         )
     elif name and any(k in p for k in KIND_KEYS):
         kind = next(p[k] for k in KIND_KEYS if k in p)
-        kind = kind if kind != "yes" else next(k for k in KIND_KEYS if k in p)
+        kind = "charging_station" if charger else kind if kind != "yes" else next(k for k in KIND_KEYS if k in p)
         lat, lon = _centre(g)
         a, b, c, d = bbox(g) if g["type"] != "Point" else (lat, lon, lat, lon)
         con.execute(

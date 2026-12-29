@@ -25,7 +25,7 @@ RUN cd "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])'
 # default is the Lucid connector at its pinned PyPI release. A wheel in wheels/ (make wheel,
 # untracked) can be pinned too, for a build that is not on PyPI yet; with none there, pip
 # finds exactly what it did before.
-ARG CC_CONNECTORS="carconnectivity-connector-lucid==0.4.0"
+ARG CC_CONNECTORS="carconnectivity-connector-lucid==0.5.1"
 COPY wheels/ /tmp/wheels/
 RUN printf '%s\n' "$CC_CONNECTORS" | tr ';' '\n' | sed 's/^ *//; /^$/d' > /tmp/connectors.txt \
  && pip install --no-cache-dir --find-links /tmp/wheels -r /tmp/connectors.txt && rm -rf /tmp/connectors.txt /tmp/wheels

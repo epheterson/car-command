@@ -6,7 +6,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from datetime import datetime, timedelta
 
-from daypage import PLACEHOLDERS
+from daypage import PLACEHOLDERS, drive_title
 from units import drive_kwh
 
 MIN_PARKED = timedelta(minutes=10)
@@ -181,7 +181,8 @@ def day_sessions(
                 "end": d.get("destination_date"),
                 "id": d["id"],
                 "vin": d.get("vin"),
-                "title": f"{d.get('from', '?')} → {d.get('to', '?')}",
+                "title": drive_title(d),
+                "no_signal": d.get("no_signal"),
                 "from": d.get("from"),
                 "to": d.get("to"),
                 "refs": [d.get("from_ref"), d.get("to_ref")],
@@ -220,7 +221,7 @@ def day_sessions(
                 "refs": [c.get("where_ref")],
                 "kwh": c.get("kwh"),
                 "cost": c.get("cost"),
-                "cost_estimate": c.get("cost_estimate") or c.get("cost_source") == "average",
+                "cost_estimate": c.get("cost_estimate") or c.get("cost_source") in ("average", "charger"),
                 "duration": c.get("duration"),
                 "level_start": c.get("start_level"),
                 "level_end": c.get("end_level"),
@@ -323,7 +324,7 @@ def day_totals(rows: list[dict], capacity_kwh: float | None, kwh_per_rated_mi: f
     # battery used is what left the pack: the drops across drives and parked stretches, not the day's net (a charge would hide them)
     drops = [r["level_start"] - r["level_end"] for r in rows if r["kind"] != "charge" and r.get("level_start") is not None and r.get("level_end") is not None and r["level_start"] > r["level_end"]]
     return {
-        "drives": len(drives),
+        "drives": sum(not r.get("no_signal") for r in drives),  # a stretch with no signal is miles, not a drive anyone can count
         "miles": miles,
         "used_kwh": used,
         "wh_per_mi": (used * 1000 / miles) if miles > 1 and used > 0 else None,
@@ -333,7 +334,7 @@ def day_totals(rows: list[dict], capacity_kwh: float | None, kwh_per_rated_mi: f
         "kwh": sum(r.get("kwh") or 0 for r in charges),
         "cost": sum(r.get("cost") or 0 for r in charges),
         # whether any of it is priced on a regional average, so the page marks it
-        "cost_estimate": any(r.get("cost") and (r.get("cost_estimate") or r.get("cost_source") == "average") for r in charges),
+        "cost_estimate": any(r.get("cost") and (r.get("cost_estimate") or r.get("cost_source") in ("average", "charger")) for r in charges),
         "drive_cost_estimate": any(r.get("cost") and r.get("cost_estimate") for r in drives),
         "parked_h": parked_h,
         "asleep_h": asleep_h,
@@ -395,12 +396,13 @@ def time_at_places(rows: list[dict], start: datetime, end: datetime) -> list[dic
     place = None
     first_drive = next((r for r in rows if r["kind"] == "drive"), None)
     if first_drive:
-        place = first_drive["title"].split(" → ")[0]
+        place = first_drive.get("from") or first_drive["title"].split(" → ")[0]
     for r in rows:
         secs = ((r["end"] or end) - r["start"]).total_seconds()
         if r["kind"] == "drive":
-            hours["Driving"] = hours.get("Driving", 0.0) + secs
-            place = r["title"].split(" → ")[-1]
+            key = "Offline" if r.get("no_signal") else "Driving"
+            hours[key] = hours.get(key, 0.0) + secs
+            place = r.get("to") or r["title"].split(" → ")[-1]
         else:
             key = place or "Unnamed spot"
             hours[key] = hours.get(key, 0.0) + secs
