@@ -12512,7 +12512,8 @@ def apply_sources() -> dict:
         try:
             with db() as conn:
                 left = sources.left_unfollowed(conn)
-        except Exception as err:  # noqa: BLE001 - the sources stand without it
+        except Exception as err:  # noqa: BLE001 - the sources stand without it, and what is hidden stays so
+            left = set(UNFOLLOWED)
             LOG.warning("a removed TeslaMate's unticked cars: %s", err)
     eff = sources.effective(rows, os.environ)
     # a removed TeslaMate's unticked cars stay hidden, unless .env's now follows every car

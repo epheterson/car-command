@@ -250,7 +250,9 @@ def test_the_sources_stand_when_a_removed_teslamates_cars_cannot_be_read(bare, c
         raise RuntimeError("no cc_state")
 
     monkeypatch.setattr(sources_mod, "left_unfollowed", broken)
+    monkeypatch.setattr(bare, "UNFOLLOWED", {BRAVO})
     bare.apply_sources()
+    assert bare.UNFOLLOWED == {BRAVO}, "and what was hidden stays hidden"
     assert told["teslafi"] == [f"{ALPHA}:good-token-9876"]
 
 
