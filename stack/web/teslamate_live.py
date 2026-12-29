@@ -411,10 +411,11 @@ class TeslaMatePoller:
                 except Exception as err:  # noqa: BLE001
                     LOG.warning("teslamate position for %s: %s", vin, err)
                     self.results[vin] = (self.results.get(vin, (None, None))[0], f"{type(err).__name__}: {str(err)[:120]}")
-                last, stamp, further, read = self.last_rebuild.get(vin), None, False, self.readings.get(vin)
+                last, stamp, further, parked, read = self.last_rebuild.get(vin), None, False, False, self.readings.get(vin)
                 try:
                     stamp = self.sessions_stamp(tm, car["id"])
                     further = self.moved_on(tm, vin, car["id"], p) and self.is_writer(vin)
+                    parked = further and "drive" in (read or {}) and "drive" not in self.readings[vin]  # over, whether or not TeslaMate closes it
                 except Exception as err:  # noqa: BLE001 - the timed rebuild still comes
                     LOG.warning("teslamate sessions for %s: %s", vin, err)
                     self.readings[vin] = read
@@ -425,7 +426,7 @@ class TeslaMatePoller:
                         tables = self.tables_since(tm, car["id"], self.open_window(vin, window_start(now, floor, resume), floor))
                         counts = self.rebuild(vin, car, tables, now, floor)
                         self.stamps[vin] = stamp
-                        if counts and moved:
+                        if counts and (moved or parked):
                             self.changed(vin)
                         elif counts and further and self.on_progress:
                             self.on_progress(vin)

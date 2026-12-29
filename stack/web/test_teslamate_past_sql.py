@@ -386,8 +386,8 @@ def test_a_car_charging_says_so_until_it_stops(poller, monkeypatch):
 
 def test_a_drive_teslamate_leaves_open_is_read_to_its_end_once_the_car_parks(poller):
     poller.tick()
-    a, progress = NOW.replace(tzinfo=None) - 20 * M, []
-    poller.on_progress = progress.append
+    a, progress, changed = NOW.replace(tzinfo=None) - 20 * M, [], []
+    poller.on_progress, poller.on_history = progress.append, changed.append
     with poller.mate() as tm:
         d = tm.execute("INSERT INTO drives (car_id, start_date) VALUES (1, %s) RETURNING id", (a,)).fetchone()["id"]
         drive_on(tm, d, a, 5000)
@@ -397,7 +397,7 @@ def test_a_drive_teslamate_leaves_open_is_read_to_its_end_once_the_car_parks(pol
         tm.execute("INSERT INTO positions (car_id, date, latitude, longitude, odometer, battery_level) VALUES (1, %s, 39.7, -89.6, 5010, 70)", (a + 4 * M,))
     poller.tick()
     poller.tick()
-    assert progress == [VIN]
+    assert changed == [VIN] and not progress, "it is over: what adds up months is read again too"
     assert rows(poller, "SELECT destination_date AS t FROM trips ORDER BY start_date DESC LIMIT 1")[0]["t"] == NOW - 19 * M
 
 
