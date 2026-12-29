@@ -8,13 +8,12 @@
   function band(v, steps) { if (v === null || v === undefined) return null; var b = 0; for (var i = 1; i < steps.length; i++) if (v >= steps[i]) b = i; return b; }
 
   // the route as runs of one speed band, each its own line over one casing; a reading with no
-  // speed keeps the band before it, and a silence (`quiet`, [from, to] in epoch seconds) is
-  // dashed, whether the line there is straight or matched to a road
+  // speed keeps the band before it (the car's own colour before the first), and a silence
+  // (`quiet`, [from, to] in epoch seconds) is dashed, whether the line is straight or matched to a road
   function painter(pts, steps, quiet) {
-    var first = pts.some(function (p) { return p[3] !== null; }) ? 0 : null;  // no speed at all: the car's own colour
     function silent(t) { return quiet.some(function (q) { return t > q[0] && t < q[1]; }); }
     return function (map, ll, colour, weight) {
-      var w = weight || 4, runs = [], dashes = [], solid = [[]], cur = null, last = first, gap = null;
+      var w = weight || 4, runs = [], dashes = [], solid = [[]], cur = null, last = null, gap = null;
       pts.forEach(function (p, i) {
         var b = band(p[3], steps);
         if (b === null) b = last;
