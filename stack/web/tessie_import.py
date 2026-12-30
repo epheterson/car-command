@@ -396,6 +396,25 @@ def month_out(vin: str, name: str, trips, sessions, drive_reads: dict, charge_re
     return out
 
 
+def read_rows(fetch, vin: str, name: str, trips: list[dict], sessions: list[dict], step: int = 5, curves: bool = True) -> tuple[dict | None, int]:
+    """These drives and charges with their routes and curves read, in the writer's shape, and how many drives had none."""
+
+    def states(a: datetime, b: datetime, interval: int) -> list[dict]:
+        span = {"from": int(a.timestamp()), "to": int(b.timestamp())}
+        return samples_in(results(fetch(f"/{vin}/states", condense="false", interval=interval, distance_format="mi", temperature_format="f", timezone="UTC", **span)), a, b)
+
+    drive_reads = {t["start_date"]: states(t["start_date"], t["destination_date"], step) for t in trips}
+    charge_reads = {c["session_start_date"]: states(c["session_start_date"], c["session_end_date"], 60) for c in sessions} if curves else {}
+    return month_out(vin, name, trips, sessions, drive_reads, charge_reads), sum(1 for t in trips if not drive_reads.get(t["start_date"]))
+
+
+def listed(fetch, vin: str, start: datetime, end: datetime) -> tuple[list[dict], list[dict]]:
+    """The drives and charges Tessie lists between two moments."""
+    span = (int(start.timestamp()), int(end.timestamp()) - 1)
+    drives = [t for t in map(trip_from, window_results(fetch, f"/{vin}/drives", *span, distance_format="mi", temperature_format="f", timezone="UTC")) if t]
+    return drives, [c for c in map(charge_from, window_results(fetch, f"/{vin}/charges", *span, distance_format="mi", timezone="UTC")) if c]
+
+
 def import_car(
     conn,
     fetch,
@@ -427,9 +446,7 @@ def import_car(
         if not again and loaded_for_good(conn, iid, end):
             empty = 0
             continue
-        span = (int(start.timestamp()), int(end.timestamp()) - 1)
-        drives = [t for t in map(trip_from, window_results(fetch, f"/{vin}/drives", *span, distance_format="mi", temperature_format="f", timezone="UTC")) if t]
-        charges = [c for c in map(charge_from, window_results(fetch, f"/{vin}/charges", *span, distance_format="mi", timezone="UTC")) if c]
+        drives, charges = listed(fetch, vin, start, end)
         if not drives and not charges:
             empty += 1
             if since is None and empty >= STOP_AFTER:
@@ -446,39 +463,8 @@ def import_car(
         for group in clusters(kept, cover):
             trips = [r for _a, _b, r in group if "start_date" in r]
             sessions = [r for _a, _b, r in group if "session_start_date" in r]
-            drive_reads = {
-                t["start_date"]: samples_in(
-                    results(
-                        fetch(
-                            f"/{vin}/states",
-                            condense="false",
-                            interval=step,
-                            distance_format="mi",
-                            temperature_format="f",
-                            timezone="UTC",
-                            **{"from": int(t["start_date"].timestamp()), "to": int(t["destination_date"].timestamp())},
-                        )
-                    ),
-                    t["start_date"],
-                    t["destination_date"],
-                )
-                for t in trips
-            }
-            charge_reads = {}
-            if curves:
-                for c in sessions:
-                    a, b = c["session_start_date"], c["session_end_date"]
-                    charge_reads[a] = samples_in(
-                        results(
-                            fetch(
-                                f"/{vin}/states", condense="false", interval=60, distance_format="mi", temperature_format="f", timezone="UTC", **{"from": int(a.timestamp()), "to": int(b.timestamp())}
-                            )
-                        ),
-                        a,
-                        b,
-                    )
-            total["no_route"] += sum(1 for t in trips if not drive_reads.get(t["start_date"]))
-            out = month_out(vin, name, trips, sessions, drive_reads, charge_reads)
+            out, no_route = read_rows(fetch, vin, name, trips, sessions, step, curves)
+            total["no_route"] += no_route
             if out is None:
                 continue
             total["first"] = min(total["first"] or out["first"], out["first"])

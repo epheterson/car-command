@@ -87,9 +87,14 @@
   {% if not vault_ready %}<div class="notice err">{{ vault_problem }}: run <code>make secret-key</code> on the host, then restart the site {% call i.info("Why") %}Accounts are sealed with that key. The command adds one and backs up .env.{% endcall %}</div>{% endif %}
     </div>{% endif %}
   {% for a in (accounts or []) %}{% if a.where == 'app' or not (a.where == 'env' and not a.get('used', true)) %}
-    <div class="set-row acct{{ ' legacy' if a.where != 'app' }}"><span class="set-l">{% if a.kind == 'tesla' %}<a href="{{ root }}/settings/sources/tesla">{{ a.what }}</a>{% else %}{{ a.what }}{% endif %}<span class="set-s">{% if a.cars %}{{ a.cars|join(', ') }} · {% elif a.kind == 'teslamate' %}every car in it · {% endif %}{{ a.kept }}{% if a.kept_detail %} {% call i.info("Where") %}{{ a.kept_detail }}{% endcall %}{% endif %}</span><span class="set-s">{{ state(a) }}</span></span>
-      {% if a.where == 'app' %}<div class="set-c">{% if a.retry %}<a class="btn sm primary" href="#{{ 'add-lucid' if a.kind == 'lucid' else 'cc-' ~ (a.config.get('connector') or '') }}" data-open>Sign in again</a>{% endif %}{% if a.kind not in ('lucid', 'carconnectivity') %}<button type="submit" form="src-test-{{ a.id }}" class="btn sm">Test</button>{% endif %}{% if a.config.get('state') != 'remove' %}<button type="submit" form="src-rm-{{ a.id }}" class="btn sm danger">Remove</button>{% endif %}</div>{% endif %}
+    {% set row = 'check-' ~ a.kind ~ ('-' ~ a.vins[0][-6:] if a.kind == 'teslafi' and a.vins else '') %}
+    {% set job = imp.rows.get(row) if imp is defined and imp else none %}
+    <div class="set-row acct{{ ' legacy' if a.where != 'app' }}"{% if a.kind in ('teslamate', 'teslafi') %} id="{{ row }}"{% endif %}><span class="set-l">{% if a.kind == 'tesla' %}<a href="{{ root }}/settings/sources/tesla">{{ a.what }}</a>{% else %}{{ a.what }}{% endif %}<span class="set-s">{% if a.cars %}{{ a.cars|join(', ') }} · {% elif a.kind == 'teslamate' %}every car in it · {% endif %}{{ a.kept }}{% if a.kept_detail %} {% call i.info("Where") %}{{ a.kept_detail }}{% endcall %}{% endif %}</span><span class="set-s">{{ state(a) }}</span></span>
+      {% set can_check = a.kind in ('teslamate', 'teslafi') and a.get('used', true) and a.get('readable', true) and (a.kind == 'teslamate' or a.vins) %}
+      {% if can_check or a.where == 'app' %}<div class="set-c">{% if can_check %}<form method="post" action="{{ root }}/settings/import/connected" class="inline" data-wait="Asking {{ a.what }}…"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="kind" value="{{ a.kind }}"><input type="hidden" name="vin" value="{{ a.vins[0] if a.vins else '' }}"><button type="submit" class="btn sm"{% if job and job.state in ('running', 'queued') %} disabled{% endif %}>Check for missing</button></form>{% endif %}{% if a.where == 'app' %}{% if a.retry %}<a class="btn sm primary" href="#{{ 'add-lucid' if a.kind == 'lucid' else 'cc-' ~ (a.config.get('connector') or '') }}" data-open>Sign in again</a>{% endif %}{% if a.kind not in ('lucid', 'carconnectivity') %}<button type="submit" form="src-test-{{ a.id }}" class="btn sm">Test</button>{% endif %}{% if a.config.get('state') != 'remove' %}<button type="submit" form="src-rm-{{ a.id }}" class="btn sm danger">Remove</button>{% endif %}{% endif %}</div>{% endif %}
     </div>
+    {% if imp is defined and imp and imp.notice and imp.notice.row == row %}<div class="set-notes"><p class="notice {{ imp.notice.kind }}" role="status">{{ imp.notice.text }}</p></div>{% endif %}
+    {% if job %}{% include "_import_job.html" %}{% endif %}
     {% if a.where == 'app' and a.kind == 'tesla' and pw_card %}<div class="set-row sub"><span class="set-l">Powerwall<span class="set-s">{{ pw_card.text }}</span></span><div class="set-c"><a class="btn sm{{ ' primary' if pw_card.todo }}" href="{{ root }}/settings/sources/tesla#pw">{{ pw_card.action }}</a></div></div>{% endif %}
     {% if a.where == 'app' and a.kind == 'teslamate' and a.readable %}{% set followed = a.config.get('vins') or [] %}
     <form method="post" action="{{ root }}/settings/sources/{{ a.id }}/cars" class="set-row sub follow"><input type="hidden" name="csrf_token" value="{{ csrf }}">
@@ -104,9 +109,11 @@
   {% if unmoved %}<form id="src-move" method="post" action="{{ root }}/settings/sources/move" data-wait="Checking each source, then moving them in…" hidden><input type="hidden" name="csrf_token" value="{{ csrf }}"></form>{% endif %}
 </section>
 
+{% if imp is defined and imp %}{% import "_import.html" as im with context %}{% endif %}
 <section class="group addsrc" id="add">
-  <h2 class="sec">Add a source {% call i.info("How they are kept") %}Each is tested, then sealed with your install's key. To import a history, see docs/sources.md.{% endcall %}</h2>
-  <div class="group-b">
+  <h2 class="sec">Add a source {% call i.info("How they are kept") %}Each is tested, then sealed with your install's key. Loading a history again replaces what it loaded; nothing doubles. A car another source already logs is filled in up to where that one began. Without the website: docs/sources.md.{% endcall %}</h2>
+  <div class="group-b" id="import"{% if im %} data-import data-status="{{ root }}/settings/import/status"{% endif %}>
+    {% if im %}{{ im.notice() }}{% endif %}
     <details class="set-x" id="add-lucid"{% if source_pane == 'add-lucid' %} open data-err{% endif %}><summary class="set-row"><span class="set-l">Lucid<span class="set-s">Only its sign-in token is kept, never the password</span></span></summary>
       <form class="set-p" id="pane-lucid" method="post" action="{{ root }}/settings/sources" data-wait="Signing in to Lucid…"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="kind" value="lucid">
         {{ noconn() }}{{ paneerr('add-lucid') }}
@@ -118,18 +125,22 @@
     <details class="set-x" id="add-tesla"><summary class="set-row"><span class="set-l">Tesla<span class="set-s">Direct, with your own developer app</span></span></summary>
       <div class="set-p" id="pane-tesla"><div class="acts"><a class="btn primary" href="{{ root }}/settings/sources/tesla">Connect Tesla</a></div></div>
     </details>
-    <details class="set-x" id="add-teslafi"{% if source_pane == 'add-teslafi' %} open data-err{% endif %}><summary class="set-row"><span class="set-l">TeslaFi<span class="set-s">One API token per car</span></span></summary>
+    <details class="set-x" id="add-teslafi"{% if source_pane == 'add-teslafi' %} open data-err{% elif im and imp.staged %} open{% endif %}><summary class="set-row"><span class="set-l">TeslaFi<span class="set-s">A token for each car, or an export</span></span></summary>
       <form class="set-p" id="pane-teslafi" method="post" action="{{ root }}/settings/sources" data-wait="Checking with TeslaFi…"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="kind" value="teslafi">
         {{ paneerr('add-teslafi') }}
-        <div class="set-row stack"><label class="set-l" for="add-tf-token">TeslaFi token</label><input class="field wide" id="add-tf-token" type="password" name="token" autocomplete="off" required placeholder="TeslaFi › Settings › Advanced › API"></div>
+        <div class="set-row stack"><label class="set-l" for="add-tf-token">TeslaFi token<span class="set-s">Every drive and charge so far comes in by itself</span></label><input class="field wide" id="add-tf-token" type="password" name="token" autocomplete="off" required placeholder="TeslaFi › Settings › Advanced › API"></div>
         <div class="acts"><button type="submit" class="btn primary" {% if not vault_ready %}disabled{% endif %}>Test and add</button></div></form>
+      {% if im %}{{ im.export() }}{% endif %}
     </details>
-    <details class="set-x" id="add-teslamate"{% if source_pane == 'add-teslamate' %} open data-err{% endif %}><summary class="set-row"><span class="set-l">TeslaMate, live<span class="set-s">Follow its database as it logs</span></span></summary>
+    {% if im %}{{ im.result('teslafi') }}{% endif %}
+    <details class="set-x" id="add-teslamate"{% if source_pane == 'add-teslamate' %} open data-err{% elif im and imp.typed %} open{% endif %}><summary class="set-row"><span class="set-l">TeslaMate<span class="set-s">Follow its database{% if im and not imp.mate %}, or copy it once{% endif %}</span></span></summary>
       <form class="set-p" id="pane-teslamate" method="post" action="{{ root }}/settings/sources" data-wait="Reading the TeslaMate database…"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="kind" value="teslamate">
         {{ paneerr('add-teslamate') }}
-        <div class="set-row stack"><label class="set-l" for="add-tm-url">TeslaMate database</label><input class="field wide" id="add-tm-url" type="password" name="url" autocomplete="off" required placeholder="postgresql://teslamate:…@host:5432/teslamate"></div>
-        <div class="acts"><button type="submit" class="btn primary" {% if not vault_ready %}disabled{% endif %}>Test and add</button></div></form>
+        <div class="set-row stack"><label class="set-l" for="add-tm-url">TeslaMate database</label><input class="field wide" id="add-tm-url" type="password" name="url" autocomplete="off"{% if im and imp.typed %} value="{{ imp.typed }}"{% endif %} required placeholder="postgresql://teslamate:…@host:5432/teslamate"></div>
+        <div class="acts"><button type="submit" class="btn primary" {% if not vault_ready %}disabled{% endif %}>Follow it</button></div>
+        {% if im and not imp.mate and not im.live %}<div class="set-row"><span class="set-l"><span class="set-s">Or once, read-only {% call i.info("Check or import") %}Check compares each drive and charge with yours, shows what is missing, and adds only that. Import copies everything, and replaces what other sources loaded for the same days.{% endcall %}</span></span><div class="set-c"><button type="submit" name="check" value="1" class="btn" formaction="{{ root }}/settings/import/teslamate">Check for missing</button><button type="submit" class="btn" formaction="{{ root }}/settings/import/teslamate">Import</button></div></div>{% endif %}</form>
     </details>
+    {% if im %}{{ im.result('teslamate') }}{{ im.tessie() }}{{ im.result('tessie') }}{% endif %}
     <details class="set-x" id="add-carconnectivity"{% if source_pane and source_pane.startswith('cc-') %} open{% endif %}><summary class="set-row"><span class="set-l">Other brands (untested)<span class="set-s">Through a CarConnectivity connector</span></span></summary>
       <div class="set-p" id="pane-carconnectivity">
         {{ noconn() }}
@@ -158,7 +169,7 @@
     </details>
   </div>
 </section>
-{% if imp is defined and imp %}{% include "_import.html" %}{% endif %}
+{% if im %}{{ im.script() }}{% endif %}
 <script>
 // A paint picked with the chart colour left alone takes the free chart colour that matches it;
 // a chart colour picked by hand stays (and the server keeps it).
@@ -211,6 +222,6 @@ document.querySelectorAll("select[data-pick]").forEach(p => p.addEventListener("
 // A refused add: its form is already open with the reason in it; bring it into view.
 const refused = document.querySelector("details[data-err]"); if (refused) refused.scrollIntoView({ block: "center" });
 // Add a source: one kind open at a time.
-document.querySelectorAll("#add details.set-x:not(.brand)").forEach((d, _, all) => d.addEventListener("toggle", () => { if (d.open) all.forEach(o => { if (o !== d) o.open = false; }); }));
+document.querySelectorAll("#add details.set-x:not(.brand, .imp-list)").forEach((d, _, all) => d.addEventListener("toggle", () => { if (d.open) all.forEach(o => { if (o !== d) o.open = false; }); }));
 </script>
 {% endblock %}

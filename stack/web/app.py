@@ -430,7 +430,7 @@ def all_vehicles() -> list[dict]:
     return sorted(out, key=lambda v: (nowpage.car_sort_key(v["source_name"]), v["vin"]))
 
 
-UNFOLLOWED: set[str] = set()  # the cars a TeslaMate source lists and does not follow, set by apply_sources
+UNFOLLOWED: set[str] = set()  # the cars a TeslaMate source lists (or listed, once removed) and does not follow, set by apply_sources
 
 
 def hidden_cars() -> set[str]:
@@ -443,7 +443,7 @@ def hidden_cars() -> set[str]:
 
     def load():
         with db() as conn:
-            rows = conn.execute("SELECT DISTINCT vin FROM cc_imports WHERE vin = ANY(%s) AND id NOT LIKE 'teslamate-%%'", (cars,)).fetchall()
+            rows = conn.execute("SELECT DISTINCT vin FROM cc_imports WHERE vin = ANY(%s) AND id NOT LIKE 'teslamate-%%' AND id NOT LIKE 'fill:teslamate:%%'", (cars,)).fetchall()
         return set(cars) - {r["vin"] for r in rows}
 
     # kept by the cars asked about, so a look begun before Follow changed never answers for after it
@@ -707,6 +707,14 @@ def stored_vehicle(vin: str) -> dict:
         lvl = conn.execute(f"SELECT l.level, l.last_date FROM drive_levels l WHERE (l.level <= 100.5) IS NOT FALSE AND l.drive_id = {DRIVE_OF} ORDER BY l.first_date DESC LIMIT 1", (vin,)).fetchone()
         rng = conn.execute(f"SELECT l.range FROM drive_ranges l WHERE l.drive_id = {DRIVE_OF} ORDER BY l.first_date DESC LIMIT 1", (vin,)).fetchone()
         st = conn.execute("SELECT state::text AS s, last_date FROM states WHERE vin = %s ORDER BY first_date DESC LIMIT 1", (vin,)).fetchone()
+        # a charge under way is a parked car in `states`: asked only of a car parked and heard from just now. Its readings
+        # come several a minute, so a few minutes without one is a charge that ended with nothing said after it.
+        parked_now = st and st["s"] == "PARKED" and st["last_date"] and datetime.now(timezone.utc) - st["last_date"] <= timedelta(minutes=5)
+        charge = (
+            conn.execute("SELECT session_end_date AS last FROM charging_sessions WHERE vin = %s AND session_start_date IS NOT NULL ORDER BY session_start_date DESC LIMIT 1", (vin,)).fetchone()
+            if parked_now
+            else None
+        )
         cap = conn.execute("SELECT capacity FROM drives WHERE vin = %s ORDER BY id LIMIT 1", (vin,)).fetchone()
         sw = conn.execute("SELECT version FROM cc_software WHERE vin = %s ORDER BY seen_at DESC LIMIT 1", (vin,)).fetchone()
         # the car's own trip meters, from the newest feed row when a feed is on for this car
@@ -737,6 +745,9 @@ def stored_vehicle(vin: str) -> dict:
             status = "Driving"
         elif pos.get("state") == "PARKED" and status != "Ready":
             status = "Idle"
+    # TeslaMate logs a parked position every few minutes of a charge too: only one well after its last reading ends it
+    if charge and charge["last"] and status == "Idle" and updated - charge["last"] <= timedelta(seconds=90):
+        status = "Charging"
     # The feed's history is rewritten once an hour; its newest row is the car now.
     clock = datetime.now(timezone.utc)
     now_status = nowpage.feed_status(feed, updated, clock)
@@ -1257,6 +1268,16 @@ def history_changed(vin: str) -> None:
     _driveprint_body.clear()
     for k in list(_cache):
         if k in HISTORY_CACHES or k.startswith(("charge_heat:", "calbat:", "live-last-drive:", "top_routes:", "route_lines:", "sun_months:", "tires:", "record_thumb:")):
+            _cache.pop(k, None)
+
+
+def history_progress(vin: str) -> None:
+    """The drive or charge under way was read further: only what shows today is read again, as this comes every
+    minute; what adds up months waits for its end (history_changed)."""
+    now = datetime.now(TZ)
+    months = tuple(f"calbat:{vin}:{t:%Y-%m}:" for t in (now, now - timedelta(days=1)))  # one begun before midnight on the last of a month
+    for k in list(_cache):
+        if k in ("today", "energy_today", f"live-last-drive:{vin}") or k.startswith(months):
             _cache.pop(k, None)
 
 
@@ -3725,7 +3746,7 @@ ACT_LOOKBACK = timedelta(hours=12)  # no drive or charge the banner reads back f
 def activity_rows(conn, car: dict, kind: str, now: datetime) -> list[dict]:
     """The readings a banner's run is found in, newest first: the TeslaFi feed's rows for a car
     read from the feed, else the positions every live source writes for a drive, else a charge
-    still open in the history. Each is one indexed read of at most the last twelve hours."""
+    still open in the history, or read to within the last few minutes (TeslaMate's). Each is one indexed read of at most the last twelve hours."""
     vin, since = car["vin"], now - ACT_LOOKBACK
     if car.get("source") == "feed":
         rows = conn.execute(
@@ -3739,8 +3760,8 @@ def activity_rows(conn, car: dict, kind: str, now: datetime) -> list[dict]:
         rows = conn.execute("SELECT at, state, odometer, level FROM cc_positions WHERE vin = %s AND at >= %s ORDER BY at DESC LIMIT 900", (vin, since)).fetchall()
         return [activity.position_row(r) for r in rows]
     s = conn.execute(
-        "SELECT session_start_date AS at, start_level AS level FROM charging_sessions WHERE vin = %s AND session_end_date IS NULL AND session_start_date >= %s ORDER BY session_start_date DESC LIMIT 1",
-        (vin, since),
+        "SELECT session_start_date AS at, start_level AS level FROM charging_sessions WHERE vin = %s AND (session_end_date IS NULL OR session_end_date >= %s) AND session_start_date >= %s ORDER BY session_start_date DESC LIMIT 1",
+        (vin, now if car.get("source") else now - activity.FRESH, since),  # a car with a live source of its own leaves its charge open
     ).fetchone()
     # an open session is the run itself: its start, and now as its newest reading
     return [{"at": now, "state": "Charging", "level": car.get("soc")}, {"at": s["at"], "state": "Charging", "level": s["level"]}] if s else []
@@ -5244,6 +5265,7 @@ def drive_detail(request: Request, trip_id: int):
         trip=trip,
         hidden=is_hidden("drive", trip["id"]),
         pos=pos,
+        likely=likely_stop(trip, pos),
         stats=stats,
         lvl_start=lvl_start,
         lvl_end=lvl_end,
@@ -6352,6 +6374,19 @@ def keep_stops(conn, trip_id: int, stops: list[dict]) -> None:
     conn.execute("UPDATE cc_gap_drives SET stops = %s WHERE trip_id = %s", (json.dumps(stops) if stops else None, trip_id))
 
 
+def likely_stop(trip: dict, pos: dict) -> dict | None:
+    """The place to offer on a stretch with no signal and no stop said yet (gapstops.likely), with its name."""
+    if not trip["no_signal"] or trip["stops"] or not trip["destination_date"]:
+        return None
+    lost, back = (pos["start_position_latitude"], pos["start_position_longitude"]), (pos["destination_position_latitude"], pos["destination_position_longitude"])
+    spot = gapstops.likely(lost, back, trip["miles"], trip["start_date"], trip["destination_date"], trip["vin"], place_arrivals())
+    if spot:
+        at = place_for(spot["lat"], spot["lon"], places())
+        day = spot["at"].astimezone(TZ)
+        spot["name"] = at["name"] if at else rough_label(spot["lat"], spot["lon"], geocells()) or f"Where it parked {day:%b} {day.day}"
+    return spot
+
+
 @site.post("/drives/{trip_id}/stops")
 def drive_stop_add(request: Request, trip_id: int, place: str = Form(""), at_lat: str = Form(""), at_lon: str = Form(""), time: str = Form(""), vin: str = Form("")):
     name = " ".join(place.split())[:120]
@@ -6850,7 +6885,7 @@ def settings_render(request: Request, section: str, **extra) -> HTMLResponse:
         ctx.update(
             cars_context(ctx),
             renamed=st.get("car_names") or {},
-            imp={**IMPORTS.view(), "typed": IMPORTS.take_typed(), "saved_mate": any(r["kind"] == "teslamate" and r["plain"] is not None for r in rows)},
+            imp={**IMPORTS.view(), "hidden": hidden_cars(), "typed": IMPORTS.take_typed(), "mate": bool(eff["teslamate"]["url"]), "fi": bool(eff["teslafi"])},
         )
         try:
             ctx["pw_card"] = energypage.cars_card(energy_config(), tesla_energy_scope())
@@ -7600,16 +7635,29 @@ def _name_places() -> int:
     return found
 
 
-def _saved_teslamate_url() -> str | None:
+def _connected(kind: str, vin: str | None) -> tuple[str | None, str | None]:
+    """What a followed source is read with (a TeslaMate address, or the TeslaFi token of one car) and that car's name."""
     with db() as conn:
-        rows = sources.load(conn, VAULT)
-    return next((r["plain"] for r in rows if r["kind"] == "teslamate" and r["plain"]), None)
+        eff = sources.effective(sources.load(conn, VAULT), os.environ)
+    if kind == "teslamate":
+        return eff["teslamate"]["url"], None
+    if kind == "teslafi" and vin:
+        for own, token in sources.parse_tokens(",".join(eff["teslafi"]))[0]:
+            if (own or teslafi.vin_for_token.get(token)) == vin:
+                return token, next((v["name"] for v in all_vehicles() if v["vin"] == vin), None)
+    return None, None
 
 
 IMPORTS = importjob.Store(
-    None, loader=importjob.load_teslafi_file(db_plain), mate=importjob.load_teslamate_car(db_plain, _teslamate_connect), tessie=importjob.load_tessie_car(db_plain, TZ), after=_name_places
+    None,
+    loader=importjob.load_teslafi_file(db_plain),
+    mate=importjob.load_teslamate_car(db_plain, _teslamate_connect),
+    tessie=importjob.load_tessie_car(db_plain, TZ),
+    after=_name_places,
+    missing=importjob.compare_source(db_plain, _teslamate_connect, TZ, history_changed),
+    undo=importjob.undo_source(db_plain, history_changed),
 )
-site.include_router(importroutes.build(IMPORTS, to_site, _teslamate_connect, _saved_teslamate_url))
+site.include_router(importroutes.build(IMPORTS, to_site, _teslamate_connect, _connected))
 
 
 # ---- Connect Tesla: the app's keys come from .env; the account (tokens, sealed) is a source of kind tesla.
@@ -9285,6 +9333,8 @@ def source_remove(request: Request, source_id: int, form: FormData = Depends(pos
             asked = form.get("uninstall") == "on" or bool((row["config"] or {}).get("state") == "remove" and (row["config"] or {}).get("uninstall"))
             sources.retire(conn, source_id, row["config"] or {}, asked)
         else:
+            if row["kind"] == "teslamate":
+                sources.leave_unfollowed(conn, row)
             sources.remove(conn, source_id)
         sources.bump(conn)  # the connector looks again: a removed Lucid source hands it back to the token file
         conn.commit()
@@ -12283,6 +12333,8 @@ recorder.connector_lost = lambda: bool(_cache.get("connector_seen") and _cache.g
 teslafi = TeslaFiPoller(os.environ.get("TESLAFI_TOKENS", "").split(","), connect=db, tz=TZ)
 teslamate = TeslaMatePoller(os.environ.get("TESLAMATE_DB_URL"), connect=db, tz=TZ)
 teslamate.on_history = history_changed
+teslafi.on_history = history_changed
+teslamate.on_progress = history_progress
 # The cars' own stream: listens only once the stream address is set and a car is started on Connect Tesla.
 TESLA_STREAM_HOST = os.environ.get("TESLA_STREAM_HOST", "").strip()
 tesla_stream_worker = tesla_live.TeslaStream(connect=db, url=(os.environ.get("TESLA_STREAM_ZMQ", "").strip() or None) if TESLA_STREAM_HOST else None, tz=TZ)
@@ -12505,8 +12557,17 @@ def apply_sources() -> dict:
     except Exception as err:  # noqa: BLE001 - no table yet, or no database: .env as before
         LOG.warning("sources: %s; using .env", err)
         rows = []
+    left = set()
+    if not any(r["kind"] == "teslamate" for r in rows):
+        try:
+            with db() as conn:
+                left = sources.left_unfollowed(conn)
+        except Exception as err:  # noqa: BLE001 - the sources stand without it, and what is hidden stays so
+            left = set(UNFOLLOWED)
+            LOG.warning("a removed TeslaMate's unticked cars: %s", err)
     eff = sources.effective(rows, os.environ)
-    unfollowed = sources.unfollowed(rows)
+    # a removed TeslaMate's unticked cars stay hidden, unless .env's now follows every car
+    unfollowed = sources.unfollowed(rows) or (set() if eff["teslamate"]["url"] else left)
     if unfollowed != UNFOLLOWED:
         UNFOLLOWED.clear()
         UNFOLLOWED.update(unfollowed)

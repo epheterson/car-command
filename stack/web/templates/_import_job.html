@@ -1,0 +1,46 @@
+{# One `job` of the history import: its progress, what a check found, how it ended. Drawn under the connected source it
+   was asked from (settings_cars.html, `row`), or under the way in it came by in Add a source (_import.html), whose script keeps them current. #}
+{% macro n(v) %}{{ '{:,}'.format(v) }}{% endmacro %}
+{% macro post(action, label, cls='btn sm', fields={}) %}<form method="post" action="{{ root }}/settings/import/{{ action }}" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf }}">{% for k, v in fields.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}<button type="submit" class="{{ cls }}">{{ label }}</button></form>{% endmacro %}
+{% set differ = job['items']|selectattr('found', 'defined')|map(attribute='found')|map(attribute='differ')|sum %}
+<div data-imp-job="{{ row or '' }}" data-busy="{{ 1 if job.state in ('running', 'queued') else 0 }}" data-state="{{ job.state }}">
+    <div class="set-row stack imp-job" data-job="{{ job.state }}">
+      <span class="set-l">{% if row %}Check for missing{% else %}{{ {'teslafi': 'TeslaFi export', 'teslafi-feed': 'TeslaFi', 'tessie': 'Tessie'}.get(job.kind, 'TeslaMate') }}{% endif %}<span class="set-s" data-step>{% if job.state == 'running' %}{{ job.step }}{% elif job.state == 'queued' %}Next, when the one running is done{% elif job.state == 'interrupted' %}Interrupted · {{ job.step }}{% elif job.state == 'checked' %}Compared with what you have; nothing changed yet {% call i.info("How they are compared") %}Yours are never changed. {% if differ %}{{ n(differ) }} {{ 'is' if differ == 1 else 'are' }} recorded a little differently there (a stop split in two, times to the minute) or did not fit yours, and {{ 'is' if differ == 1 else 'are' }} left out. {% endif %}So are the last two days, and anything that went nowhere or charged nothing.{% endcall %}{% elif job.state == 'done' %}Finished{% else %}{{ job.error or 'Stopped' }}{% endif %}</span></span>
+      {% if job.state == 'running' %}<progress class="imp" max="100" value="{{ job.pct }}" data-pct aria-label="Progress"></progress>{% endif %}
+    </div>
+    {% if job.state == 'checked' %}{% set short = job['items']|selectattr('found', 'defined')|map(attribute='found')|map(attribute='drives')|sum + job['items']|selectattr('found', 'defined')|map(attribute='found')|map(attribute='charges')|sum %}
+    <form class="set-rows" method="post" action="{{ root }}/settings/import/add"><input type="hidden" name="csrf_token" value="{{ csrf }}">{% if row %}<input type="hidden" name="row" value="{{ row }}">{% endif %}
+    {% for it in job['items'] %}{% set f = it.found %}
+    {% if f and (f.drives or f.charges) %}{% set on = f.known and f.vin not in (imp.hidden or ()) %}
+    <label class="set-row imp-item"><span class="set-l">{{ it.name }}<span class="set-s">{{ it.detail }}{% if not on %} · not on your pages; ticking adds it{% endif %}</span></span>
+      <span class="set-v">{% if f.drives %}<b>{{ n(f.drives) }}</b> {{ f.drives|plural('drive') }}{% if f.miles %}, {{ f.miles|dist(0) }} {{ u.dist }}{% endif %}{% endif %}{% if f.drives and f.charges %} · {% endif %}{% if f.charges %}<b>{{ n(f.charges) }}</b> {{ f.charges|plural('charge') }}{% endif %} <input type="checkbox" name="add_{{ loop.index0 }}"{% if on %} checked{% endif %}></span></label>
+    {% else %}
+    <div class="set-row imp-item"><span class="set-l">{{ it.name }}<span class="set-s">{{ it.detail }}</span></span>
+      <span class="set-v"><span class="sstate"><span class="sdot {{ 'ok' if f else 'wait' }}" aria-hidden="true"></span>{{ 'nothing missing' if f else 'not compared' }}</span></span></div>
+    {% endif %}
+    {% if f and f.list %}
+    <details class="set-x imp-list"><summary class="set-row"><span class="set-l"><span class="set-s">What is missing</span></span></summary><div class="set-p">
+      {% for m in f.list %}<div class="set-row"><span class="set-l"><span class="set-s">{{ m.at }}</span></span><span class="set-v">{% if m.miles is defined %}{{ m.miles|dist(1) }} {{ u.dist }}{% else %}{% if m.levels[0] is not none and m.levels[1] is not none %}{{ m.levels[0]|round|int }}–{{ m.levels[1]|round|int }}%{% endif %}{% if m.kwh %} · {{ m.kwh|num(1) }} kWh{% endif %}{% endif %}</span></div>{% endfor %}
+      {% if f.drives + f.charges > f.list|length %}<div class="set-row"><span class="set-l"><span class="set-s">and {{ n(f.drives + f.charges - f.list|length) }} more</span></span></div>{% endif %}
+    </div></details>
+    {% endif %}
+    {% endfor %}
+    <div class="set-row"><span class="set-l"></span><div class="set-c">{% if short %}<button type="submit" class="btn primary">Add missing</button>{% endif %}<button type="submit" class="btn" formaction="{{ root }}/settings/import/dismiss">Close</button></div></div>
+    </form>
+    {% else %}
+    {% for it in job['items'] %}
+    <div class="set-row imp-item" data-item="{{ loop.index0 }}" data-state="{{ it.state }}"><span class="set-l">{{ it.name }}<span class="set-s" data-detail>{{ it.detail }}</span></span>
+      <span class="set-v">{% if it.state == 'done' %}<span class="sstate"><span class="sdot ok" aria-hidden="true"></span>{{ 'taken out' if it.undone else 'loaded' }}</span>{% elif it.state == 'running' %}<progress class="imp" max="100" value="{{ it.pct }}" aria-label="{{ it.name }}"></progress>{% elif it.state == 'skipped' %}<span class="sstate"><span class="sdot wait" aria-hidden="true"></span>skipped</span>{% else %}waiting{% endif %}</span></div>
+    {% endfor %}
+    {% endif %}
+    {% if job.state == 'queued' %}<div class="set-row"><span class="set-l"></span><div class="set-c">{{ post('dismiss', 'Cancel', 'btn', {'row': row or ''}) }}</div></div>{% endif %}
+    {% if job.state in ('done', 'failed', 'interrupted') %}
+    {% if job.get('mode') != 'check' %}<div class="set-row"><span class="set-l">{% if job.get('undone') %}Taken out again{% if job.undone.stay %}<span class="set-s">Some stay: they were changed since</span>{% endif %}{% elif job.state == 'done' and job.get('mode') == 'add' %}Added{% elif job.state == 'done' %}Loaded{% else %}So far{% if job.state == 'interrupted' and job['items']|selectattr('undo', 'defined')|list %}<span class="set-s">and what it was adding when it stopped</span>{% endif %}{% endif %}</span><span class="set-v">{% if job.get('undone') %}<b>{{ n(job.undone.drives) }}</b> {{ job.undone.drives|plural('drive') }} · <b>{{ n(job.undone.charges) }}</b> {{ job.undone.charges|plural('charge') }}{% else %}<b>{{ n(job.result.drives) }}</b> {{ job.result.drives|plural('drive') }}{% if job.result.get('new_drives') is not none and job.result.new_drives != job.result.drives %} ({{ n(job.result.new_drives) }} new){% endif %} · <b>{{ n(job.result.charges) }}</b> {{ job.result.charges|plural('charge') }}{% if job.get('mode') != 'add' %} · <b>{{ n(job.result.days) }}</b> {{ job.result.days|plural('day') }}{% endif %}{% if job.places %} · <b>{{ n(job.places) }}</b> new {{ job.places|plural('place') }}{% endif %}{% endif %}</span></div>{% endif %}
+    {% if job.state == 'done' and job.places %}<div class="set-row"><span class="set-l">Name your places<span class="set-s">{{ n(job.places) }} {{ job.places|plural('place') }} found from where the cars stop</span></span><div class="set-c"><a class="btn sm" href="{{ root }}/places">Name them</a></div></div>{% endif %}
+    <div class="set-row"><span class="set-l"></span><div class="set-c">
+      {% if job.kind == 'teslafi' and job.state == 'interrupted' %}{{ post('resume', 'Resume', 'btn primary') }}{{ post('resume', 'Start over', 'btn', {'restart': '1'}) }}{% elif job.kind == 'teslafi' and job.state == 'failed' %}{{ post('resume', 'Try again', 'btn primary', {'restart': '1'}) }}{% endif %}
+      {% if job['items']|selectattr('undo', 'defined')|list and (job.state == 'interrupted' or job.result.drives or job.result.charges) %}{{ post('undo', 'Undo', 'btn', {'row': row or ''}) }}{% endif %}
+      {{ post('dismiss', 'Dismiss' if job.state != 'done' else 'Close', 'btn' if job.state != 'done' else 'btn primary', {'row': row or ''}) }}
+    </div></div>
+    {% endif %}
+</div>

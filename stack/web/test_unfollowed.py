@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -28,6 +29,7 @@ class Garage:
 
     def __init__(self):
         self.asked = []
+        self.imports = [(ALPHA, f"teslamate-live:{ALPHA}"), (BRAVO, f"teslamate-live:{BRAVO}"), (CHARLIE, f"teslafi:{CHARLIE}")]
 
     def __enter__(self):
         return self
@@ -37,8 +39,9 @@ class Garage:
 
     def execute(self, sql, args=()):
         self.asked.append(sql)
-        if "FROM cc_imports" in sql and "NOT LIKE 'teslamate-%%'" in sql:
-            return Rows([{"vin": v} for v in args[0] if v == CHARLIE])
+        if "FROM cc_imports" in sql:
+            left_out = [p.replace("%%", "") for p in re.findall(r"id NOT LIKE '([^']+)'", sql)]
+            return Rows([{"vin": v} for v, i in self.imports if v in args[0] and not i.startswith(tuple(left_out))])
         if "FROM vehicles WHERE vin <> ALL" in sql:
             return Rows([{"vin": v} for v in NAMES if v not in args[0]])
         if "SELECT vin, name FROM vehicles" in sql:
@@ -85,6 +88,16 @@ def test_an_unticked_car_leaves_and_comes_back_when_ticked_again(three):
     assert shown(app) == {ALPHA, CHARLIE}, "Bravo is hidden; Charlie has an import of its own, so it stays"
     follow(ALPHA, BRAVO)
     assert shown(app) == {ALPHA, BRAVO, CHARLIE}
+
+
+def test_what_check_for_missing_added_from_teslamate_keeps_no_car_shown(three):
+    app, conn, follow = three
+    conn.imports.append((BRAVO, f"fill:teslamate:{BRAVO}:2026-01-01T000000:2026-01-02T000000"))
+    follow(ALPHA)
+    assert shown(app) == {ALPHA, CHARLIE}
+    app._cache.clear()
+    conn.imports.append((BRAVO, f"fill:tessie:{BRAVO}:2026-01-01T000000:2026-01-02T000000"))
+    assert shown(app) == {ALPHA, BRAVO, CHARLIE}, "what another source filled in does"
 
 
 def test_a_car_another_live_source_reads_is_never_hidden(three, monkeypatch):

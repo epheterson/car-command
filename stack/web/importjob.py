@@ -40,7 +40,7 @@ CHUNK = 1 << 20
 NAME_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ \-]{0,118}\.(csv|csv\.gz|gz)", re.IGNORECASE)
 # Columns a TeslaFi export always has; the first row of data must also carry a date we can read.
 REQUIRED = ("Date", "battery_level")
-STATES = ("running", "done", "failed", "interrupted")
+STATES = ("running", "checked", "done", "failed", "interrupted")  # checked: compared, nothing written yet
 
 
 def now_iso() -> str:
@@ -118,22 +118,32 @@ class Upload:
         return self.store.keep(self.name, self.path, self.size)
 
 
+def active(job: dict | None) -> bool:
+    return bool(job and job["state"] in ("running", "queued"))
+
+
 class Store:
-    """The staged files, the one job, and the thread that runs it.
+    """The staged files, the import section's job, a job for each connected source checked from its own row, and the
+    thread that runs them: one at a time, the others queued in the order they were asked for.
 
     `loader(path, progress) -> dict` loads one TeslaFi file; `mate(url, car, progress)` loads one
-    TeslaMate car and `tessie(token, car, progress)` one Tessie car; `after()` names the places at the end. All are injected, so
+    TeslaMate car and `tessie(token, car, progress)` one Tessie car; `missing(kind, source, car, progress, write)`
+    compares any of them with what is held, or adds what is not (`write` is then called with the VIN and the import id of
+    each stretch before it is written, so it can be undone after an error or a restart too), and `undo(vin, ids, back)` takes that out again or, with
+    `back` false, lets go of what that needs; `after()` names the places at the end. All are injected, so
     the state machine is testable without a database."""
 
-    def __init__(self, root: str | os.PathLike | None, loader=None, mate=None, after=None, threaded: bool = True, tessie=None) -> None:
+    def __init__(self, root: str | os.PathLike | None, loader=None, mate=None, after=None, threaded: bool = True, tessie=None, missing=None, undo=None) -> None:
         self.root = Path(root or os.environ.get("CC_IMPORT_DIR") or DEFAULT_DIR)
         self.staged_dir, self.job_dir = self.root / "staged", self.root / "job"
-        self.loader, self.mate, self.tessie, self.after, self.threaded = loader, mate, tessie, after, threaded
+        self.loader, self.mate, self.tessie, self.missing, self.undoer, self.after, self.threaded = loader, mate, tessie, missing, undo, after, threaded
         self.lock = threading.RLock()
-        self.secret: str | None = None  # a TeslaMate address or a Tessie token, in memory only
+        self.secrets: dict[str, str] = {}  # job id -> its TeslaMate address or token, in memory only
+        self.undoing: set[str] = set()  # job ids being taken out now
+        self.queue: list[str] = []  # job ids waiting for the one that runs
         self.typed: str | None = None  # the address of a refused attempt, handed back to the form once, never saved
         self.saved_at = 0.0
-        self.state: dict = {"staged": [], "job": None, "notice": None}
+        self.state: dict = {"staged": [], "job": None, "rows": {}, "notice": None}
         self.thread: threading.Thread | None = None
 
     # ---- the state file
@@ -153,12 +163,14 @@ class Store:
             pass
         except (OSError, ValueError) as err:
             LOG.warning("import state unreadable (%s); starting empty", type(err).__name__)
-        job = self.state.get("job")
-        if job and job.get("state") == "running":
-            job["state"], job["step"], job["finished"] = "interrupted", "The site restarted while this was running.", now_iso()
+        cut = [j for j in self._jobs() if active(j)]
+        for job in cut:
+            job["step"] = "The site restarted while this was running." if job["state"] == "running" else "The site restarted before this began."
+            job["state"], job["finished"] = "interrupted", now_iso()
             for it in job["items"]:
                 if it["state"] == "running":
                     it["state"], it["detail"] = "pending", "Interrupted"
+        if cut:
             self.save(force=True)
         # staged files that vanished from disk are not offered
         self.state["staged"] = [f for f in self.state.get("staged", []) if (self.staged_dir / f["name"]).is_file()]
@@ -182,9 +194,15 @@ class Store:
         with self.lock:
             return json.loads(json.dumps({**self.state, "max_mb": MAX_FILE >> 20, "busy": self.busy()}))
 
+    def _jobs(self) -> list[dict]:
+        return [j for j in (self.state.get("job"), *self.state["rows"].values()) if j]
+
     def busy(self) -> bool:
-        job = self.state.get("job")
-        return bool(job and job["state"] == "running")
+        """The import section's own job is running, waiting or being undone: its files and form are taken."""
+        return self._taken(self.state.get("job"))
+
+    def _taken(self, job: dict | None) -> bool:
+        return active(job) or bool(job and job["id"] in self.undoing)
 
     def take_typed(self) -> str | None:
         """The address typed into a form that was refused, once: the form opens holding it."""
@@ -192,9 +210,10 @@ class Store:
             typed, self.typed = self.typed, None
             return typed
 
-    def say(self, kind: str, text: str) -> None:
+    def say(self, kind: str, text: str, row: str | None = None) -> None:
+        """A line for the page, under the connected source it is about (`row`) or in the import section."""
         with self.lock:
-            self.state["notice"] = {"kind": kind, "text": text}
+            self.state["notice"] = {"kind": kind, "text": text, "row": row}
             self.save(force=True)
 
     # ---- staging
@@ -258,19 +277,38 @@ class Store:
             "error": None,
         }
 
-    def _launch(self, target, *args) -> None:
-        if self.threaded:
-            self.thread = threading.Thread(target=target, args=args, daemon=True, name="history-import")
+    def _start(self, job: dict) -> None:
+        """Run it, or queue it behind the one that runs. Called with the lock held."""
+        idle = not any(j["state"] == "running" for j in self._jobs() if j is not job)
+        job["state"] = "running" if idle else "queued"
+        if not idle:
+            self.queue.append(job["id"])
+        self.save(force=True)
+        if idle and self.threaded:
+            self.thread = threading.Thread(target=self._run, args=(job["id"],), daemon=True, name="history-import")
             self.thread.start()
-        else:
-            target(*args)
+        elif idle:
+            self._run(job["id"])
+
+    def _next(self) -> str | None:
+        """The job that has waited longest, now running; None when nothing waits or another already took its turn."""
+        with self.lock:
+            if any(j["state"] == "running" for j in self._jobs()):
+                return None
+            while self.queue:
+                job = self._job(self.queue.pop(0))
+                if job and job["state"] == "queued":
+                    job["state"], job["started"] = "running", now_iso()
+                    self.save(force=True)
+                    return job["id"]
+        return None
 
     def _clear_job_files(self) -> None:
         shutil.rmtree(self.job_dir, ignore_errors=True)
         self.job_dir.mkdir(parents=True, exist_ok=True)
 
-    def start_teslafi(self) -> str | None:
-        """Turn the staged files into the job and run it. The reason when it cannot."""
+    def start_teslafi(self, check: bool = False) -> str | None:
+        """Turn the staged files into the job and run it: imported, or with `check` only compared with what is held. The reason when it cannot."""
         with self.lock:
             if self.busy():
                 return "An import is already running."
@@ -282,10 +320,8 @@ class Store:
             for f in staged:
                 os.replace(self.staged_dir / f["name"], self.job_dir / f["name"])
                 items.append({"name": f["name"], "size": f["size"], "state": "pending", "detail": "", "pct": 0})
-            self.state.update(staged=[], notice=None, job=self._new_job("teslafi", items))
-            self.save(force=True)
-            jid = self.state["job"]["id"]
-        self._launch(self._run_teslafi, jid)
+            self.state["staged"] = []
+            self._replace({**self._new_job("teslafi", items), "mode": "check" if check else "import"}, None, None)
         return None
 
     def resume(self, restart: bool = False) -> str | None:
@@ -301,65 +337,135 @@ class Store:
                     it["state"], it["detail"] = "skipped", "The uploaded file is gone; upload it again."
                 elif restart or it["state"] != "done":
                     it["state"], it["detail"], it["pct"] = "pending", "", 0
-            if restart:
+            if restart and job.get("mode") != "add":  # what was added before still is
                 job["result"] = {"drives": 0, "new_drives": 0, "charges": 0, "days": 0, "positions": 0}
-            job.update(state="running", finished=None, error=None, step="Starting", places=None)
-            self.save(force=True)
-            jid = job["id"]
-        self._launch(self._run_teslafi, jid)
+            job.update(finished=None, error=None, step="Starting", places=None, undone=None)
+            self._start(job)
         return None
 
-    def start_teslamate(self, url: str, cars: list[dict]) -> str | None:
+    def start_cars(self, kind: str, secret: str, cars: list[dict], check: bool = False, row: str | None = None) -> str | None:
+        """One item per car a TeslaMate database, a Tessie token or a followed TeslaFi token holds: imported, or with `check`
+        only compared. The address or token stays in memory for the job and is never written to the state file.
+        `row` is the connected source it was asked from: its job is kept and shown there, beside the others'."""
         with self.lock:
-            if self.busy():
+            if row and self._taken(self.state["rows"].get(row)):
+                return None  # asked twice: the first is on its way
+            if not row and self.busy():
                 return "An import is already running."
             if not cars:
-                return "That database has no cars."
-            self._clear_job_files()
+                return "That database has no cars." if kind == "teslamate" else "That token has no cars."
+            if not row:
+                self._clear_job_files()
             items = [{"name": c.get("name") or c["vin"][-6:], "vin": c["vin"], "size": 0, "state": "pending", "detail": "", "pct": 0, "car": c} for c in cars]
-            self.secret = url
-            self.state.update(notice=None, job=self._new_job("teslamate", items))
-            self.save(force=True)
-            jid = self.state["job"]["id"]
-        self._launch(self._run_cars, jid)
+            self._replace({**self._new_job(kind, items), "mode": "check" if check else "import"}, row, secret)
         return None
 
-    def start_tessie(self, token: str, cars: list[dict]) -> str | None:
-        """One item per car on the token; the token stays in memory for the job and is never written to the state file."""
+    def _replace(self, job: dict, row: str | None, secret: str | None) -> None:
+        """This job in place of the section's, or of the row's, and started. Called with the lock held."""
+        self._let_go(self.state["rows"].get(row) if row else self.state.get("job"))
+        if secret:
+            self.secrets[job["id"]] = secret
+        if row:
+            self.state["rows"][row] = job
+        else:
+            self.state["job"] = job
+        self.state["notice"] = None
+        self._start(job)
+
+    def add_missing(self, picked: list[int], row: str | None = None) -> str | None:
+        """After a check: read these of its cars or files again, and write what is still missing."""
         with self.lock:
-            if self.busy():
+            job = self.state["rows"].get(row) if row else self.state.get("job")
+            if self._taken(job):
                 return "An import is already running."
-            if not cars:
-                return "That token has no cars."
-            self._clear_job_files()
-            items = [{"name": c.get("name") or c["vin"][-6:], "vin": c["vin"], "size": 0, "state": "pending", "detail": "", "pct": 0, "car": c} for c in cars]
-            self.secret = token
-            self.state.update(notice=None, job=self._new_job("tessie", items))
-            self.save(force=True)
-            jid = self.state["job"]["id"]
-        self._launch(self._run_cars, jid)
+            if not job or job["state"] != "checked":
+                return "Check for missing history first."
+            secret = self.secrets.get(job["id"])
+            if not secret and job["kind"] != "teslafi":  # an export is still on disk
+                return "The site restarted since that check. Check again, then add."
+            items = [i for k, i in enumerate(job["items"]) if k in picked and i.get("found")]
+            if not items:
+                return "Tick something to add."
+            items = [{**{k: v for k, v in i.items() if k != "found"}, "state": "pending", "detail": "", "pct": 0} for i in items]
+            self._replace({**self._new_job(job["kind"], items), "mode": "add"}, row, secret)
         return None
 
-    def dismiss(self) -> None:
+    def _let_go(self, job: dict | None) -> None:
+        """A job whose result is closed or replaced: its token goes, and what it added stays for good."""
+        if not job:
+            return
+        self.secrets.pop(job["id"], None)
+        for it in job["items"]:
+            if it.get("undo") and self.undoer:
+                try:
+                    self.undoer(it["vin"], it["undo"], False)
+                except Exception as err:  # noqa: BLE001 - only the way back is kept too long
+                    LOG.warning("import: undo not cleared (%s)", type(err).__name__)
+
+    def undo(self, row: str | None = None) -> str | None:
+        """Take out what an Add missing wrote, as long as its result is open."""
         with self.lock:
-            if self.busy():
+            job = self.state["rows"].get(row) if row else self.state.get("job")
+            if not job or self._taken(job) or not any(i.get("undo") for i in job["items"]):
+                return "There is nothing to undo."
+            self.undoing.add(job["id"])
+        # not under the lock: it waits for the car's history, which an Add for the same car may hold while it notes an id
+        gone = {"drives": 0, "charges": 0, "stay": 0}
+        try:
+            for it in job["items"]:
+                if not it.get("undo"):
+                    continue
+                got = self.undoer(it["vin"], it["undo"], True)
+                with self.lock:
+                    it.pop("undo")
+                    it["undone"] = not got["stay"]
+                gone = {k: gone[k] + got[k] for k in gone}
+            with self.lock:
+                job["undone"], self.state["notice"] = gone, None
+        except Exception as err:  # noqa: BLE001 - what was not taken out can be tried again
+            LOG.warning("import: undo failed (%s)", type(err).__name__)
+            return "Not all of it was undone. Try again."
+        finally:
+            with self.lock:
+                self.undoing.discard(job["id"])
+                self.save(force=True)
+        return None
+
+    def _note(self, it: dict, vin: str, iid: str) -> None:
+        """On disk before the stretch is written: a restart in between leaves an id that undoes nothing."""
+        with self.lock:
+            it["vin"] = vin
+            if iid not in it.setdefault("undo", []):
+                it["undo"].append(iid)
+            self.save(force=True)
+
+    def dismiss(self, row: str | None = None) -> None:
+        """Clear a job that ended, or one still waiting its turn."""
+        with self.lock:
+            job = self.state["rows"].get(row) if row else self.state.get("job")
+            if job and (job["state"] == "running" or job["id"] in self.undoing):
                 return
-            self.state["job"], self.state["notice"], self.secret = None, None, None
-            self._clear_job_files()
+            self._let_go(job)
+            self.state["notice"] = None
+            if row:
+                self.state["rows"].pop(row, None)
+            else:
+                self.state["job"] = None
+                self._clear_job_files()
             self.save(force=True)
 
     # ---- running
     def _job(self, jid: str) -> dict | None:
-        job = self.state.get("job")
-        return job if job and job["id"] == jid else None
+        return next((j for j in self._jobs() if j["id"] == jid), None)
 
     def _progress(self, jid: str, item: dict, step: str, pct: float, n_done: int, n_total: int) -> None:
         with self.lock:
-            if not self._job(jid):
+            job = self._job(jid)
+            if not job:
                 return
             item["pct"] = int(pct)
-            self.state["job"]["step"] = step
-            self.state["job"]["pct"] = int((n_done + pct / 100) * 100 / max(n_total, 1))
+            job["step"] = step
+            job["pct"] = int((n_done + pct / 100) * 100 / max(n_total, 1))
             self.save()
 
     def _add(self, job: dict, got: dict) -> None:
@@ -372,24 +478,31 @@ class Store:
             job = self._job(jid)
             if not job:
                 return
-            loaded = any(i["state"] == "done" for i in job["items"])
+            loaded, check = any(i["state"] == "done" for i in job["items"]), job.get("mode") == "check"
             job["error"] = error
-            job["state"] = "done" if loaded and not error else "failed"
+            job["state"] = ("checked" if check else "done") if loaded and not error else "failed"
             if job["state"] == "failed" and not error:
                 why = [i["detail"] for i in job["items"] if i["state"] == "skipped" and i.get("detail")]
-                job["error"] = f"Nothing was imported: {why[0]}" if len(why) == 1 else "Nothing was imported; each file says why."
-            job["pct"] = 100 if job["state"] == "done" else job["pct"]
-            job["step"] = "Done" if job["state"] == "done" else "Stopped"
+                nothing = "Nothing was compared" if check else "Nothing was imported"
+                if job["result"]["drives"] or job["result"]["charges"]:
+                    nothing = "It stopped part way"
+                job["error"] = f"{nothing}: {why[0]}" if len(why) == 1 else f"{nothing}; each {'file' if job['kind'] == 'teslafi' else 'car'} says why."
+            job["pct"] = 100 if job["state"] in ("done", "checked") else job["pct"]
+            job["step"] = "Done" if job["state"] in ("done", "checked") else "Stopped"
             job["finished"] = now_iso()
-            self.secret = None
+            if (self.state.get("job") or {}).get("id") == jid:
+                self.state["notice"] = None  # "already running" was true only until now
+            if job["state"] != "checked":  # adding what a check found reads the source again
+                self.secrets.pop(jid, None)
             self.save(force=True)
 
     def _name_places(self, jid: str) -> None:
         if not self.after:
             return
         with self.lock:
-            if self._job(jid):
-                self.state["job"]["step"] = "Naming places"
+            job = self._job(jid)
+            if job:
+                job["step"] = "Naming places"
                 self.save(force=True)
         try:
             n = self.after()
@@ -397,72 +510,61 @@ class Store:
             LOG.warning("import: naming places failed (%s)", type(err).__name__)
             return
         with self.lock:
-            if self._job(jid):
-                self.state["job"]["places"] = n
+            job = self._job(jid)
+            if job:
+                job["places"] = n
                 self.save(force=True)
 
-    def _run_teslafi(self, jid: str) -> None:
+    def _read(self, job: dict, it: dict, progress) -> dict:
+        """One file or car, by what the job is for."""
+        source = self.job_dir / it["name"] if job["kind"] == "teslafi" else self.secrets.get(job["id"])
+        if job.get("mode") in ("check", "add"):
+            return self.missing(job["kind"], source, it.get("car") or {}, progress, (lambda vin, iid: self._note(it, vin, iid)) if job["mode"] == "add" else None)
+        if job["kind"] == "teslafi":
+            return self.loader(source, progress)
+        return (self.tessie if job["kind"] == "tessie" else self.mate)(source, it["car"], progress)
+
+    def _run(self, jid: str | None) -> None:
+        """This job, then every one that waits."""
+        while jid:
+            self._run_one(jid)
+            jid = self._next()
+
+    def _run_one(self, jid: str) -> None:
+        """The job's files or cars, one after the other."""
         try:
             job = self._job(jid)
-            todo = [i for i in job["items"] if i["state"] == "pending"]
+            check = job.get("mode") == "check"
             n_total = len(job["items"])
-            for it in todo:
+            for it in [i for i in job["items"] if i["state"] == "pending"]:
                 n_done = sum(1 for i in job["items"] if i["state"] in ("done", "skipped"))
                 with self.lock:
                     it["state"], it["detail"] = "running", ""
                     job["step"] = f"Reading {it['name']}"
                     self.save(force=True)
-                path = self.job_dir / it["name"]
                 try:
-                    got = self.loader(path, lambda pct, step=None, it=it, nd=n_done: self._progress(jid, it, step or f"Reading {it['name']}", pct, nd, n_total))
+                    got = self._read(job, it, lambda pct, step=None, it=it, nd=n_done: self._progress(jid, it, step or f"Reading {it['name']}", pct, nd, n_total))
                 except Skip as why:
                     with self.lock:
                         it["state"], it["detail"] = "skipped", str(why)
-                except Exception as err:  # noqa: BLE001 - one bad file does not stop the others
-                    LOG.warning("import of %s failed: %s", it["name"], type(err).__name__)
+                except Exception as err:  # noqa: BLE001 - one bad file or car does not stop the others
+                    LOG.warning("%s import of %s failed: %s", job["kind"], it["name"] if job["kind"] == "teslafi" else "one car", type(err).__name__)
                     with self.lock:
                         it["state"], it["detail"] = "skipped", explain(err)
+                        if not check:
+                            self._add(job, getattr(err, "so_far", {}))
                 else:
                     with self.lock:
                         it.update(state="done", pct=100, detail=got.get("detail", ""))
-                        self._add(job, got)
-                        path.unlink(missing_ok=True)  # loaded: the upload is not kept
+                        if check:
+                            it["found"] = got
+                        else:
+                            self._add(job, got)
+                            if job["kind"] == "teslafi":
+                                (self.job_dir / it["name"]).unlink(missing_ok=True)  # loaded: the upload is not kept
                 with self.lock:
                     self.save(force=True)
-            if any(i["state"] == "done" for i in job["items"]):
-                self._name_places(jid)
-            self._finish(jid)
-        except Exception as err:  # noqa: BLE001
-            LOG.exception("history import crashed")
-            self._finish(jid, explain(err))
-
-    def _run_cars(self, jid: str) -> None:
-        """A TeslaMate or Tessie job: its cars one after the other, each by the runner for the job's kind."""
-        try:
-            job = self._job(jid)
-            runner = self.tessie if job["kind"] == "tessie" else self.mate
-            n_total = len(job["items"])
-            for k, it in enumerate(job["items"]):
-                with self.lock:
-                    it["state"], it["detail"] = "running", ""
-                    job["step"] = f"Reading {it['name']}"
-                    self.save(force=True)
-                try:
-                    got = runner(self.secret, it["car"], lambda pct, step=None, it=it, nd=k: self._progress(jid, it, step or f"Reading {it['name']}", pct, nd, n_total))
-                except Skip as why:
-                    with self.lock:
-                        it["state"], it["detail"] = "skipped", str(why)
-                except Exception as err:  # noqa: BLE001
-                    LOG.warning("%s import of one car failed: %s", job["kind"], type(err).__name__)
-                    with self.lock:
-                        it["state"], it["detail"] = "skipped", explain(err)
-                else:
-                    with self.lock:
-                        it.update(state="done", pct=100, detail=got.get("detail", ""))
-                        self._add(job, got)
-                with self.lock:
-                    self.save(force=True)
-            if any(i["state"] == "done" for i in job["items"]):
+            if not check and any(i["state"] == "done" for i in job["items"]):
                 self._name_places(jid)
             self._finish(jid)
         except Exception as err:  # noqa: BLE001
@@ -477,8 +579,14 @@ def explain(err: BaseException) -> str:
         return "Some of it overlaps history already held and the two could not be merged. Try again."
     if state or type(err).__name__ in ("OperationalError", "InterfaceError", "PoolTimeout"):
         return "The database did not answer. Try again in a minute."
+    import httpx
+
     from tessie_import import TessieError
 
+    if isinstance(err, httpx.HTTPStatusError) and err.response.status_code in (401, 403):
+        return "TeslaFi refused the token. Remove the source and add it again with a new one."
+    if isinstance(err, httpx.HTTPError):
+        return "TeslaFi did not answer. Try again in a few minutes."
     if isinstance(err, TessieError):
         return str(err)  # written for a person, and never holds the token
     if isinstance(err, (EOFError, gzip.BadGzipFile, zlib.error)):
@@ -576,6 +684,72 @@ def load_teslamate_car(connect, tm_connect):
         with connect() as conn:
             counts = teslamate_load.write_car(conn, out, vin, name, "Tesla", model, USABLE_KWH.get(model or ""), "teslamate import", say=lambda *_: None)
         return result_of(out, counts, name)
+
+    return run
+
+
+def undo_source(connect, changed=lambda vin: None):
+    """An `undo` for Store."""
+
+    def run(vin: str, ids: list[str], back: bool) -> dict | None:
+        import missing
+
+        if not back:
+            return missing.keep(connect, ids)
+        got = missing.take_out(connect, vin, ids)
+        changed(vin)
+        return got
+
+    return run
+
+
+def compare_source(connect, tm_connect, tz, changed=lambda vin: None):
+    """A `missing` for Store: one car of a source (or one TeslaFi export) compared with what is held, or its missing drives
+    and charges added. `changed(vin)` is told when any were."""
+
+    def run(kind: str, source, car: dict, progress, write) -> dict:
+        from contextlib import nullcontext
+
+        import clockfmt
+        import missing
+        from teslafi_import import USABLE_KWH, model_from_vin
+        from teslamate_live import model_name
+
+        if not source:
+            raise Skip("The address or token was not kept; start again.")
+        now, out, detail = datetime.now(timezone.utc), None, None
+        if kind == "teslafi":
+            import teslafi_load
+
+            out = teslafi_load.parse(source, lambda read, total, newest: progress(read * 90 / total, f"Reading {source.name}: through {newest:%b %Y}"))
+            if not out["rows"] or not out["vehicle"].get("vin"):
+                raise Skip("No rows parsed; is this a TeslaFi export?" if not out["rows"] else "No VIN in the file.")
+            car = {**out["vehicle"], "make": teslafi_load.make_of_export(out["vehicle"]["vin"])}
+        vin, name = car["vin"], car.get("name") or car["vin"]
+        model = model_name(car) if kind == "teslamate" else car.get("model") or model_from_vin(vin)
+        ours = {"vin": vin, "name": name, "make": car.get("make"), "model": model, "capacity": USABLE_KWH.get(model or "")}
+        with tm_connect(source) if kind == "teslamate" else nullcontext() as tm:
+            if kind == "teslamate":
+                windows = missing.teslamate_windows(tm, car, now)
+            elif kind == "teslafi":
+                windows = missing.file_windows(out, now)
+            elif kind == "teslafi-feed":
+                windows = missing.feed_windows(source, vin, now)
+            else:
+                import tessie_import as ti
+
+                fetch = ti.http_fetcher(source)
+                windows, detail = missing.tessie_windows(fetch, vin, name, now), missing.tessie_detail(fetch, vin, name)
+            try:
+                got = missing.run(connect, windows, ours, kind, tz, bool(write), progress, detail, undo=write and (lambda iid: write(vin, iid)))
+            finally:
+                if write:
+                    changed(vin)
+        a, b = got.pop("first"), got.pop("last")
+        when = "" if a is None else f"{a:%b %Y}" if f"{a:%b %Y}" == f"{b:%b %Y}" else f"{a:%b %Y} to {b:%b %Y}"
+        for n in got["list"]:
+            n["at"] = clockfmt.tied(clockfmt.text(datetime.fromisoformat(n["at"]).astimezone(tz), "%b %-d, %Y, %-I:%M %p"))
+        return {**got, "vin": vin, "miles": round(got["miles"]), "detail": ", ".join(x for x in (name if kind == "teslafi" else "", when) if x)}
 
     return run
 

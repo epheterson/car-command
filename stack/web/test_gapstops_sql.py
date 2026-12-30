@@ -85,3 +85,22 @@ def test_saved_places_are_suggested_first_when_asked_for(stretch):
     web = stretch[3]
     assert [r["label"] for r in web.get("/places/search?q=lake&mine=1").json()["results"]][:1] == ["Alpha Lake"]
     assert "Alpha Lake" not in json.dumps(web.get("/places/search?q=lake").json())
+
+
+def test_the_one_place_that_fits_is_offered_with_one_tap_and_goes_once_answered(stretch):
+    app, conn, tid, web, post = stretch
+    before = drive(conn, -30, 10)
+    conn.execute("UPDATE trips SET destination_position_latitude = 39.83, destination_position_longitude = -89.65 WHERE id = %s", (before,))
+    conn.execute(
+        "UPDATE trips SET start_position_latitude = 39.80, start_position_longitude = -89.65, destination_position_latitude = 39.80, destination_position_longitude = -89.608, destination_date = start_date + interval '18 hours' WHERE id = %s",
+        (tid,),
+    )
+    conn.commit()
+    app._cache.clear()
+    page = web.get(f"/drives/{tid}").text
+    form = re.search(r"<form[^>]*data-likely.*?</form>", page, re.S).group(0)
+    f = dict(re.findall(r'name="(place|at_lat|at_lon)" value="([^"]*)"', form))
+    assert f["place"].startswith("Where it parked") and float(f["at_lat"]) == 39.83
+    assert post(f"{tid}/stops", **f).status_code == 303
+    assert [(s["name"], s["lat"], s["lon"]) for s in kept(conn, tid)] == [(f["place"], 39.83, -89.65)]
+    assert "data-likely" not in web.get(f"/drives/{tid}").text

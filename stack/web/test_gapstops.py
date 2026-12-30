@@ -84,3 +84,24 @@ def test_a_time_the_clocks_skipped_is_not_one():
     for text in ("02:30", "2026-03-08T02:30"):
         assert gapstops.moment(text, start, start + timedelta(hours=4), TZ) is None
     assert gapstops.moment("03:30", start, start + timedelta(hours=4), TZ).astimezone(timezone.utc) == start + timedelta(minutes=90)
+
+
+def test_a_place_it_parked_at_before_is_offered_only_when_it_alone_fits_the_miles():
+    h = timedelta(hours=1)
+    # about 2.1 miles north of where the signal went and 3.1 from where it came back
+    lake = lambda k=0, stay=9: ("ALPHA", 39.83, -89.65, START - (k + 2) * 24 * h, START - (k + 2) * 24 * h + stay * h)  # noqa: E731
+    lost, back = (39.80, -89.65), (39.80, -89.608)
+    fit = lambda ends, miles=6.0, end=START + 18 * h, back=back: gapstops.likely(lost, back, miles, START, end, "ALPHA", ends)  # noqa: E731
+    assert fit([lake()]) == {"lat": 39.83, "lon": -89.65, "at": lake()[3]}
+    assert fit([lake(), lake(5)])["at"] == lake()[3], "two stays at one place are one place, by the newest"
+    assert fit([lake(), ("ALPHA", 39.77, -89.65, START - 30 * h, START - 20 * h)]) is None, "two places fit: which is a guess"
+    row = [("ALPHA", 39.83 + n * 0.002, -89.65, START - (30 - n) * h, START - (20 - n) * h) for n in range(3)]
+    assert fit(row) is None and fit(row[::-1]) is None, "one place after another is not one place, in whatever order"
+    assert fit([("BRAVO", *lake()[1:])]) is None, "another car's"
+    assert fit([("ALPHA", 39.83, None, *lake()[3:]), lake()]) is not None, "half a position is none"
+    assert fit([lake(stay=0)]) is None and fit([(*lake()[:4], None)]) is None, "it only passed through, or has not left"
+    assert fit([(*lake()[:3], START + 40 * h, START + 50 * h)]) is not None, "a later stay says as much as an earlier one"
+    assert fit([lake()], miles=4.0) is None and fit([lake()], miles=12.0) is None, "too far, too near"
+    assert fit([lake()], end=START + timedelta(minutes=20)) is None, "no time to have stopped"
+    assert fit([lake()], miles=2.4) is None, "the way there explains the miles"
+    assert gapstops.likely((None, None), back, 6.0, START, START + 18 * h, "ALPHA", [lake()]) is None and fit([lake()], miles=None) is None
