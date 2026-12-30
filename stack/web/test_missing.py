@@ -33,6 +33,8 @@ def told(one, have, miles=None):
         ([span(35, 65, 100, 120)], "same"),  # the other clock is late: the same miles
         ([span(-40, -5, 80, 100)], "missing"),  # the drive before it
         ([span(31, 50, 120, 131)], "missing"),  # the one after
+        ([span(-40, 0, 80, 100), span(30, 50, 120, 131)], "missing"),  # both, to the second
+        ([span(-90, 0, 40, 100), span(0, 30, 100, 120), span(30, 90, 120, 160)], "same"),  # held, between two stretches with no signal
         ([span(90, 120, 100, 120)], "same"),  # hours off, but a car drives its miles once
         ([span(-5000, -4970, 95, 112)], "same"),  # most of its miles, on another day
         ([span(-60, -30, 80, 103)], "differs"),  # the drive before it ends further on than this one starts

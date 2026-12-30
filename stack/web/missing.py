@@ -134,6 +134,13 @@ def by_another_clock(a: datetime, b: datetime, x, y, size: float, held: list[tup
     return False
 
 
+def meets(h: tuple, a: datetime, b: datetime) -> bool:
+    """Whether a held one shares time with [a, b]. One that ends the second this begins, as a stretch with no signal
+    does, is beside it; one of no length needs only to touch."""
+    lo, hi = max(h[0], a), min(h[1], b)
+    return lo < hi or (lo == hi and (a == b or h[0] == h[1]))
+
+
 def compare(out: dict, have: dict) -> tuple[list[tuple], int]:
     """The source's drives and charges that are not held, as (start, end, key, row) in time order, and how many differ
     from what is held, or do not fit in it, and are left."""
@@ -146,7 +153,7 @@ def compare(out: dict, have: dict) -> tuple[list[tuple], int]:
             if r[b] is None or (kind == "drives" and size is not None and size < MIN_MI):
                 continue
             around = range(bisect_left(starts, r[a] - LONGEST), bisect_right(starts, r[b] + NEAR))
-            over = [i for i in around if have[kind][i][0] <= r[b] and have[kind][i][1] >= r[a]]
+            over = [i for i in around if meets(have[kind][i], r[a], r[b])]
             touched.update(over)
             mine.append((r, size, over, around))
         for r, size, over, around in mine:
