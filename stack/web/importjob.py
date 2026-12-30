@@ -727,7 +727,7 @@ def compare_source(connect, tm_connect, tz, changed=lambda vin: None):
             car = {**out["vehicle"], "make": teslafi_load.make_of_export(out["vehicle"]["vin"])}
         vin, name = car["vin"], car.get("name") or car["vin"]
         model = model_name(car) if kind == "teslamate" else car.get("model") or model_from_vin(vin)
-        ours = {"vin": vin, "name": name, "model": model, "capacity": USABLE_KWH.get(model or "")}
+        ours = {"vin": vin, "name": name, "make": car.get("make"), "model": model, "capacity": USABLE_KWH.get(model or "")}
         with tm_connect(source) if kind == "teslamate" else nullcontext() as tm:
             if kind == "teslamate":
                 windows = missing.teslamate_windows(tm, car, now)

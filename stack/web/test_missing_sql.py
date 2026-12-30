@@ -515,7 +515,8 @@ def test_a_car_with_only_charges_can_have_an_addition_undone(held):
     with held.ours() as c:
         c.execute("INSERT INTO charging_sessions (vin, session_start_date, session_end_date) VALUES (%s, %s, %s)", (VIN, NOW - 900 * DAY, NOW - 900 * DAY + H))
     got = undoable(held, missing.feed_windows("t", VIN, NOW, summaries([5]), lambda s: None), "teslafi-feed")
-    assert got["known"] and got["drives"] == 1 and got["undo"]
+    assert got["known"] and got["drives"] == 1
+    assert missing.take_out(held.ours, VIN, got["undo"]) == {"drives": 1, "charges": 1, "stay": 0} and len(rows(held, "SELECT id FROM charging_sessions")) == 1
 
 
 def test_an_import_over_an_addition_makes_it_the_imports(held):
@@ -556,3 +557,14 @@ def test_older_history_stops_when_another_source_is_chosen_meanwhile(held, feed,
     monkeypatch.setattr(missing, "held", chosen)
     older(p)
     assert rows(held, "SELECT id FROM trips") == [] and not rows(held, "SELECT value FROM cc_state WHERE key = 'teslafi_past:" + VIN + "'") and VIN not in p.past_done
+
+
+def test_an_export_added_after_a_check_keeps_the_cars_maker(held, tmp_path):
+    import demo
+    import importjob
+
+    path = tmp_path / "Alpha.csv"
+    demo.write(str(path), days=20)
+    run = importjob.compare_source(held.ours, None, teslamate_live.DEFAULT_TZ)
+    assert run("teslafi", path, {}, lambda pct, text: None, lambda vin, iid: None)["drives"] > 5
+    assert rows(held, "SELECT manufacturer FROM vehicles WHERE vin = '" + demo.VIN + "'") == [{"manufacturer": "Lucid"}]
