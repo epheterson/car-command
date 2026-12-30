@@ -414,6 +414,7 @@ class Store:
                     LOG.warning("import: undo failed (%s)", type(err).__name__)
                     return "Not all of it was undone. Try again."
                 it.pop("undo")
+                it["undone"] = not got["stay"]
                 gone = {k: gone[k] + got[k] for k in gone}
             job["undone"], self.state["notice"] = gone, None
             self.save(force=True)

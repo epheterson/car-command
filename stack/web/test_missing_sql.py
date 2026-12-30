@@ -123,7 +123,7 @@ def bring(p, windows, source, write=False, detail=None):
 def held(poller, monkeypatch):  # noqa: F811
     monkeypatch.setattr(missing, "fill_after_import", lambda *a: (0, 0))
     with poller.ours() as c:
-        c.execute("CREATE TABLE cc_trip_facts (trip_id INTEGER PRIMARY KEY, max_mph REAL, temp_f REAL); CREATE TABLE cc_drive_tags (trip_id INTEGER PRIMARY KEY, tag TEXT)")
+        c.execute("CREATE TABLE cc_trip_facts (trip_id INTEGER PRIMARY KEY, max_mph REAL, temp_f REAL); CREATE TABLE cc_drive_tags (trip_id INTEGER PRIMARY KEY, tag TEXT, note TEXT)")
     return poller
 
 
@@ -351,6 +351,9 @@ def whole(p):
         out[table] = rows(p, f"SELECT first_date, last_date, {', '.join(cols)} FROM {table} ORDER BY 1, 2")
     for table in ("cc_trip_extras", "cc_charge_extras"):
         out[table] = rows(p, f"SELECT * FROM {table} ORDER BY start_date")
+    for table in ("cc_trip_facts", "cc_drive_tags"):
+        if rows(p, f"SELECT to_regclass('{table}') IS NOT NULL AS there")[0]["there"]:
+            out[table] = rows(p, f"SELECT * FROM {table} ORDER BY trip_id")
     out["imports"] = rows(p, "SELECT id FROM cc_imports ORDER BY id")
     return out
 
@@ -483,3 +486,24 @@ def test_an_import_still_writing_is_waited_for_and_its_drives_are_not_added_twic
         c.commit()
     t.join(20)
     assert len(rows(held, "SELECT id FROM trips")) == 1 and got["drives"] == 0
+
+
+def test_what_the_owner_wrote_on_an_added_drive_or_charge_keeps_it(held):
+    parked_between(held)
+    before = whole(held)
+    got = undoable(held, missing.feed_windows("t", VIN, NOW, summaries([5, 30]), lambda s: None), "teslafi-feed")
+    with held.ours() as c:
+        c.execute("CREATE TABLE cc_chargers (vin VARCHAR, start_date TIMESTAMPTZ, paid REAL)")
+        c.execute("INSERT INTO cc_drive_tags SELECT id, 'Work', 'client visit' FROM trips WHERE start_date = %s ON CONFLICT (trip_id) DO UPDATE SET note = 'client visit'", (NOW - 30 * DAY,))
+        c.execute("INSERT INTO cc_chargers SELECT vin, session_start_date, 12 FROM charging_sessions WHERE session_start_date > %s", (NOW - 10 * DAY,))
+    assert missing.take_out(held.ours, VIN, got["undo"]) == {"drives": 0, "charges": 0, "stay": 2}
+    with held.ours() as c:
+        c.execute("UPDATE cc_drive_tags SET note = NULL; DELETE FROM cc_chargers")
+    assert missing.take_out(held.ours, VIN, got["undo"])["stay"] == 0 and whole(held) == before
+
+
+def test_a_car_with_only_charges_can_have_an_addition_undone(held):
+    with held.ours() as c:
+        c.execute("INSERT INTO charging_sessions (vin, session_start_date, session_end_date) VALUES (%s, %s, %s)", (VIN, NOW - 900 * DAY, NOW - 900 * DAY + H))
+    got = undoable(held, missing.feed_windows("t", VIN, NOW, summaries([5]), lambda s: None), "teslafi-feed")
+    assert got["known"] and got["drives"] == 1 and got["undo"]

@@ -77,7 +77,7 @@ def likely(lost: tuple, back: tuple, miles: float | None, start: datetime, end: 
         return None
     found = None
     for v, lat, lon, arrived, left in ends:
-        if v != vin or left is None or left - arrived < STAY:
+        if v != vin or None in (lat, lon, left) or left - arrived < STAY:
             continue
         there, on = places.distance_m(*lost, lat, lon), places.distance_m(lat, lon, *back)
         if min(there, on) < SAME_M or not LEAST * ran <= there + on <= MOST_OF * ran:

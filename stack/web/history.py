@@ -426,7 +426,8 @@ def _written(conn, vin: str, ids: tuple[int, int]) -> list:
 
 def undo_fill(conn, vin: str, import_id: str) -> tuple[int, int] | None:
     """Take a fill out and put back the stretches it wrote over: (drives, charges) gone, or None when it is not kept, or
-    when what it wrote has been changed since (edited, or imported over): then it stays. The caller commits."""
+    when what it wrote has been changed since (edited, imported over, given a note or what was paid): then it stays. The
+    caller commits."""
     driveedits.lock(conn, vin)
     row = _t(conn.execute("SELECT data FROM cc_fill_undo WHERE import_id = %s AND vin = %s", (import_id, vin)).fetchone())
     if row is None:
@@ -442,8 +443,12 @@ def undo_fill(conn, vin: str, import_id: str) -> tuple[int, int] | None:
         return None
     ids, starts = [r[0] for r in trips], [datetime.fromisoformat(r[1]) for r in trips]
     cids, cstarts = [r[0] for r in charges], [datetime.fromisoformat(r[1]) for r in charges]
+    if driveedits._has(conn, "cc_drive_tags") and conn.execute("SELECT 1 FROM cc_drive_tags WHERE trip_id = ANY(%s) AND note <> ''", (ids,)).fetchone():
+        return None
+    if driveedits._has(conn, "cc_chargers") and conn.execute("SELECT 1 FROM cc_chargers WHERE vin = %s AND start_date = ANY(%s) AND paid IS NOT NULL", (vin, cstarts)).fetchone():
+        return None
     driveedits.forget(conn, vin, ids, starts)
-    for table, col, gone in (("cc_drive_tags", "trip_id", ids), ("cc_charge_facts", "session_id", cids)):
+    for table, col, gone in (("cc_drive_tags", "trip_id", ids), ("cc_trip_facts", "trip_id", ids), ("cc_charge_facts", "session_id", cids)):
         if gone and driveedits._has(conn, table):
             conn.execute(f"DELETE FROM {table} WHERE {col} = ANY(%s)", (gone,))
     conn.execute("DELETE FROM trips WHERE id = ANY(%s)", (ids,))

@@ -91,7 +91,7 @@ h2.sec > span.nb { display:inline-flex; align-items:center; gap:var(--s1); } h2.
 .groups, .groups ~ .group, .chan-none, #add-channel { width:100%; max-width:720px; }  /* a settings list reads as a column, however wide the screen */
 .group { display:grid; gap:var(--s2); min-width:0; }
 .group-b { background:var(--panel); border:1px solid var(--rule); border-radius:var(--r-card); min-width:0; }
-.group-b > :not(input[type=hidden]) ~ :not(input[type=hidden]), .set-rows > .set-row ~ .set-row { border-top:1px solid var(--rule); }  /* a rule between rows; a hidden field ahead of the first row is not a row */
+.group-b > :not(input[type=hidden]) ~ :not(input[type=hidden]), .set-rows > :not(input[type=hidden]) ~ :not(input[type=hidden]) { border-top:1px solid var(--rule); }  /* a rule between rows; a hidden field ahead of the first row is not a row */
 .group-f { margin:0; padding:0 var(--s4); font-size:var(--t-meta); color:var(--muted); }
 .set-row { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s2) var(--s3); min-height:48px; padding:var(--s2) var(--s4); color:var(--ink); text-decoration:none; min-width:0; }
 .set-row.stack { flex-direction:column; align-items:stretch; }

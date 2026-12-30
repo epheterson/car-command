@@ -30,7 +30,7 @@
     {% else %}
     {% for it in job['items'] %}
     <div class="set-row imp-item" data-item="{{ loop.index0 }}" data-state="{{ it.state }}"><span class="set-l">{{ it.name }}<span class="set-s" data-detail>{{ it.detail }}</span></span>
-      <span class="set-v">{% if it.state == 'done' %}<span class="sstate"><span class="sdot ok" aria-hidden="true"></span>{{ 'taken out' if job.get('undone') and not job.undone.stay else 'loaded' }}</span>{% elif it.state == 'running' %}<progress class="imp" max="100" value="{{ it.pct }}" aria-label="{{ it.name }}"></progress>{% elif it.state == 'skipped' %}<span class="sstate"><span class="sdot wait" aria-hidden="true"></span>skipped</span>{% else %}waiting{% endif %}</span></div>
+      <span class="set-v">{% if it.state == 'done' %}<span class="sstate"><span class="sdot ok" aria-hidden="true"></span>{{ 'taken out' if it.undone else 'loaded' }}</span>{% elif it.state == 'running' %}<progress class="imp" max="100" value="{{ it.pct }}" aria-label="{{ it.name }}"></progress>{% elif it.state == 'skipped' %}<span class="sstate"><span class="sdot wait" aria-hidden="true"></span>skipped</span>{% else %}waiting{% endif %}</span></div>
     {% endfor %}
     {% endif %}
     {% if job.state == 'queued' %}<div class="set-row"><span class="set-l"></span><div class="set-c">{{ post('dismiss', 'Cancel', 'btn', {'row': row or ''}) }}</div></div>{% endif %}

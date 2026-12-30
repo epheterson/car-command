@@ -382,6 +382,8 @@ class TeslaFiPoller:
                     LOG.info("teslafi history %s: all of it is in", vin)
                     return
         except Exception as err:  # noqa: BLE001 - older history can wait; the live car cannot
+            part = getattr(err, "so_far", None) or {}
+            added += part.get("drives", 0) + part.get("charges", 0)
             LOG.warning("teslafi older history for %s: %s", vin, str(err).replace(token, "***"))
             self.past_run.pop(vin, None)
             self.past_wait[vin] = now + timedelta(seconds=self.rebuild_every_s)

@@ -235,7 +235,7 @@ def run(connect, windows, car: dict, source: str, tz, write: bool = False, progr
 def _through(got: dict, connect, windows, car: dict, source: str, tz, write: bool, progress, detail, undo) -> None:
     vin, name = car["vin"], car["name"]
     with connect() as conn:
-        got["known"] = bool(_tuples(conn, "SELECT 1 FROM trips WHERE vin = %s LIMIT 1", (vin,)))
+        got["known"] = bool(_tuples(conn, "SELECT 1 WHERE EXISTS (SELECT 1 FROM trips WHERE vin = %s) OR EXISTS (SELECT 1 FROM charging_sessions WHERE vin = %s)", (vin, vin)))
     undo = undo if got["known"] else None  # a car that was not here would be left behind, empty
     for lo, hi, out, pct in windows:
         progress(pct, f"{'Adding to' if write else 'Comparing'} {name}: {lo:%b %Y}")
