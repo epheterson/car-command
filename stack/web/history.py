@@ -433,6 +433,8 @@ def undo_fill(conn, vin: str, import_id: str) -> tuple[int, int] | None:
     if row is None:
         return 0, 0  # never written (it was noted first), or taken out already
     was = row[0]
+    if was.get("over"):
+        return None
     lo, hi, drive_id = datetime.fromisoformat(was["lo"]), datetime.fromisoformat(was["hi"]), was["drive_id"]
     trips, charges = was["written"]
     for rows, table, a, b in ((trips, "trips", "start_date", "destination_date"), (charges, "charging_sessions", "session_start_date", "session_end_date")):
@@ -548,6 +550,8 @@ def write_history(
         if not rolling:
             clear_overlap(conn, vin, import_id, a, b)
     counts = {}
+    if not fill:  # what a fill added in this span is the import's from now on, though it may keep the same ids
+        conn.execute("""UPDATE cc_fill_undo SET data = data || '{"over": true}' WHERE vin = %s AND (data->>'lo')::timestamptz < %s AND (data->>'hi')::timestamptz > %s""", (vin, b, a))
     if fill:
         # a table with readings of its own inside the hole keeps them; where the car was held parked, the drive goes in
         own = lambda k: k not in ("states", "charging_states") and any(a < t < b for r in around[k] for t in r[:2])  # noqa: E731

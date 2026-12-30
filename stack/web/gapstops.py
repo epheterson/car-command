@@ -75,15 +75,17 @@ def likely(lost: tuple, back: tuple, miles: float | None, start: datetime, end: 
     ran = miles * 1609.344
     if places.distance_m(*lost, *back) > STRAIGHT * ran:
         return None
-    found = None
+    fit = []
     for v, lat, lon, arrived, left in ends:
         if v != vin or None in (lat, lon, left) or left - arrived < STAY:
             continue
         there, on = places.distance_m(*lost, lat, lon), places.distance_m(lat, lon, *back)
         if min(there, on) < SAME_M or not LEAST * ran <= there + on <= MOST_OF * ran:
             continue
-        if found and places.distance_m(found["lat"], found["lon"], lat, lon) > SAME_M:
-            return None
-        if not found or arrived > found["at"]:
-            found = {"lat": lat, "lon": lon, "at": arrived}
-    return found
+        fit.append((arrived, lat, lon))
+    if not fit:
+        return None
+    at, lat, lon = max(fit)
+    if any(places.distance_m(lat, lon, *f[1:]) > SAME_M for f in fit):
+        return None
+    return {"lat": lat, "lon": lon, "at": at}

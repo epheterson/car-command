@@ -1105,3 +1105,30 @@ def test_a_restart_in_the_middle_of_an_add_keeps_its_undo(tmp_path):
     html = render(again.view())
     assert again.view()["job"]["state"] == "interrupted" and "when it stopped" in html and "/settings/import/undo" in html
     assert again.undo() is None and asked == [["fill:1"]]
+
+
+def test_an_undo_never_holds_up_an_add_for_the_same_car(tmp_path):
+    """The Add holds the car's history while it notes an id, which takes the store's lock: an undo waiting for that
+    history must not have it."""
+    import threading
+
+    history, waits, noted = threading.Lock(), threading.Event(), threading.Event()
+
+    def undo(vin, ids, back):
+        waits.set()
+        with history:
+            return {"drives": 1, "charges": 0, "stay": 0}
+
+    s = adding(tmp_path, undo)
+    said = []
+    with history:
+        t = threading.Thread(target=lambda: said.append(s.undo()), daemon=True)
+        t.start()
+        assert waits.wait(5)
+        threading.Thread(target=lambda: (s._note({"name": "x"}, "VIN-ALPHA", "fill:9"), noted.set()), daemon=True).start()
+        assert noted.wait(5), "the other one gets on"
+        assert s.undo() == "There is nothing to undo." and s.busy()
+        s.dismiss()
+        assert s.view()["job"], "not closed under it"
+    t.join(5)
+    assert said == [None] and s.view()["job"]["undone"]["drives"] == 1 and not s.busy()

@@ -353,7 +353,7 @@ class TeslaFiPoller:
         top = datetime.fromisoformat(kept[0]) if kept else min(now - missing.SETTLED, held or now)
         model = car[1] or model_from_vin(vin)
         ours = {"vin": vin, "name": car[0] or vin, "model": model, "capacity": USABLE_KWH.get(model or "")}
-        return ours, missing.feed_windows(token, vin, now, top=top)
+        return ours, missing.feed_windows(token, vin, now, top=top, over=now - missing.SETTLED if kept else None)  # a drive under way at the mark is still to come
 
     def past(self, vin: str, token: str, now: datetime, until: float) -> None:
         """Bring in what TeslaFi logged before anything held, newest first, for as long as this tick may take."""
@@ -371,7 +371,7 @@ class TeslaFiPoller:
             while time.monotonic() < until:
                 window = next(windows, None)
                 if window:
-                    got = missing.run(self.connect, [window], car, "teslafi-feed", self.tz, write=True)
+                    got = missing.run(self.connect, [window], car, "teslafi-feed", self.tz, write=True, writer="teslafi")
                     added += got["drives"] + got["charges"]
                 with self.connect() as conn:
                     self.note(conn, vin, window[0].isoformat() if window else "done", key="teslafi_past")

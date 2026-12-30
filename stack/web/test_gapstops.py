@@ -95,6 +95,8 @@ def test_a_place_it_parked_at_before_is_offered_only_when_it_alone_fits_the_mile
     assert fit([lake()]) == {"lat": 39.83, "lon": -89.65, "at": lake()[3]}
     assert fit([lake(), lake(5)])["at"] == lake()[3], "two stays at one place are one place, by the newest"
     assert fit([lake(), ("ALPHA", 39.77, -89.65, START - 30 * h, START - 20 * h)]) is None, "two places fit: which is a guess"
+    row = [("ALPHA", 39.83 + n * 0.002, -89.65, START - (30 - n) * h, START - (20 - n) * h) for n in range(3)]
+    assert fit(row) is None and fit(row[::-1]) is None, "one place after another is not one place, in whatever order"
     assert fit([("BRAVO", *lake()[1:])]) is None, "another car's"
     assert fit([("ALPHA", 39.83, None, *lake()[3:]), lake()]) is not None, "half a position is none"
     assert fit([lake(stay=0)]) is None and fit([(*lake()[:4], None)]) is None, "it only passed through, or has not left"

@@ -139,6 +139,7 @@ class Store:
         self.loader, self.mate, self.tessie, self.missing, self.undoer, self.after, self.threaded = loader, mate, tessie, missing, undo, after, threaded
         self.lock = threading.RLock()
         self.secrets: dict[str, str] = {}  # job id -> its TeslaMate address or token, in memory only
+        self.undoing: set[str] = set()  # job ids being taken out now
         self.queue: list[str] = []  # job ids waiting for the one that runs
         self.typed: str | None = None  # the address of a refused attempt, handed back to the form once, never saved
         self.saved_at = 0.0
@@ -197,8 +198,11 @@ class Store:
         return [j for j in (self.state.get("job"), *self.state["rows"].values()) if j]
 
     def busy(self) -> bool:
-        """The import section's own job is running or waiting: its files and form are taken."""
-        return active(self.state.get("job"))
+        """The import section's own job is running, waiting or being undone: its files and form are taken."""
+        return self._taken(self.state.get("job"))
+
+    def _taken(self, job: dict | None) -> bool:
+        return active(job) or bool(job and job["id"] in self.undoing)
 
     def take_typed(self) -> str | None:
         """The address typed into a form that was refused, once: the form opens holding it."""
@@ -344,7 +348,7 @@ class Store:
         only compared. The address or token stays in memory for the job and is never written to the state file.
         `row` is the connected source it was asked from: its job is kept and shown there, beside the others'."""
         with self.lock:
-            if row and active(self.state["rows"].get(row)):
+            if row and self._taken(self.state["rows"].get(row)):
                 return None  # asked twice: the first is on its way
             if not row and self.busy():
                 return "An import is already running."
@@ -372,7 +376,7 @@ class Store:
         """After a check: read these of its cars or files again, and write what is still missing."""
         with self.lock:
             job = self.state["rows"].get(row) if row else self.state.get("job")
-            if active(job):
+            if self._taken(job):
                 return "An import is already running."
             if not job or job["state"] != "checked":
                 return "Check for missing history first."
@@ -402,22 +406,29 @@ class Store:
         """Take out what an Add missing wrote, as long as its result is open."""
         with self.lock:
             job = self.state["rows"].get(row) if row else self.state.get("job")
-            if not job or active(job) or not any(i.get("undo") for i in job["items"]):
+            if not job or self._taken(job) or not any(i.get("undo") for i in job["items"]):
                 return "There is nothing to undo."
-            gone = {"drives": 0, "charges": 0, "stay": 0}
+            self.undoing.add(job["id"])
+        # not under the lock: it waits for the car's history, which an Add for the same car may hold while it notes an id
+        gone = {"drives": 0, "charges": 0, "stay": 0}
+        try:
             for it in job["items"]:
                 if not it.get("undo"):
                     continue
-                try:
-                    got = self.undoer(it["vin"], it["undo"], True)
-                except Exception as err:  # noqa: BLE001 - what was not taken out can be tried again
-                    LOG.warning("import: undo failed (%s)", type(err).__name__)
-                    return "Not all of it was undone. Try again."
-                it.pop("undo")
-                it["undone"] = not got["stay"]
+                got = self.undoer(it["vin"], it["undo"], True)
+                with self.lock:
+                    it.pop("undo")
+                    it["undone"] = not got["stay"]
                 gone = {k: gone[k] + got[k] for k in gone}
-            job["undone"], self.state["notice"] = gone, None
-            self.save(force=True)
+            with self.lock:
+                job["undone"], self.state["notice"] = gone, None
+        except Exception as err:  # noqa: BLE001 - what was not taken out can be tried again
+            LOG.warning("import: undo failed (%s)", type(err).__name__)
+            return "Not all of it was undone. Try again."
+        finally:
+            with self.lock:
+                self.undoing.discard(job["id"])
+                self.save(force=True)
         return None
 
     def _note(self, it: dict, vin: str, iid: str) -> None:
@@ -432,7 +443,7 @@ class Store:
         """Clear a job that ended, or one still waiting its turn."""
         with self.lock:
             job = self.state["rows"].get(row) if row else self.state.get("job")
-            if job and job["state"] == "running":
+            if job and (job["state"] == "running" or job["id"] in self.undoing):
                 return
             self._let_go(job)
             self.state["notice"] = None
@@ -713,7 +724,7 @@ def compare_source(connect, tm_connect, tz, changed=lambda vin: None):
             out = teslafi_load.parse(source, lambda read, total, newest: progress(read * 90 / total, f"Reading {source.name}: through {newest:%b %Y}"))
             if not out["rows"] or not out["vehicle"].get("vin"):
                 raise Skip("No rows parsed; is this a TeslaFi export?" if not out["rows"] else "No VIN in the file.")
-            car = {**out["vehicle"]}
+            car = {**out["vehicle"], "make": teslafi_load.make_of_export(out["vehicle"]["vin"])}
         vin, name = car["vin"], car.get("name") or car["vin"]
         model = model_name(car) if kind == "teslamate" else car.get("model") or model_from_vin(vin)
         ours = {"vin": vin, "name": name, "model": model, "capacity": USABLE_KWH.get(model or "")}

@@ -168,8 +168,12 @@ def test_a_drive_across_the_edge_of_two_windows_is_found_once(held):
     assert bring(held, missing.feed_windows("t", VIN, NOW, summaries([at]), lambda s: None), "teslafi-feed")["drives"] == 1
 
 
-def test_tessies_lists_are_compared_first_and_only_the_missing_drives_routes_are_read(held):
+def test_tessies_lists_are_compared_first_and_only_the_missing_drives_routes_are_read(held, monkeypatch):
     import test_tessie_import as t
+
+    route = t.route
+    on = lambda start: (t.epoch(*start) - t.epoch(2026, 1, 1)) / 8640  # noqa: E731
+    monkeypatch.setattr(t, "route", lambda start, *a: [{**r, "odometer": r["odometer"] + on(start)} for r in route(start, *a)])  # the car goes on between them
 
     stamp = lambda d, h=0: (NOW - d * DAY + h * H).timetuple()[:6]  # noqa: E731
     api = t.Tessie([t.drive(stamp(d), odometer_distance=6.0) for d in (4, 10, 40)], [t.charge(stamp(10, 2))])
@@ -184,6 +188,11 @@ def test_tessies_lists_are_compared_first_and_only_the_missing_drives_routes_are
     api.asked.clear()
     assert go(write=True)["drives"] == 1 and len([a for a, _ in api.asked if a.endswith("/states")]) == 1
     assert len(everything(held)["trips"]) == 3 and go()["drives"] == 0
+    with held.ours() as c:  # the same miles, held on a day the list does not say
+        c.execute("UPDATE trips SET start_date = start_date - interval '3 days', destination_date = destination_date - interval '3 days' WHERE start_date = %s", (NOW - 10 * DAY,))
+    before = everything(held)["trips"]
+    got = go(write=True)
+    assert got["drives"] == 0 and got["differ"] >= 1 and everything(held)["trips"] == before
 
 
 def test_a_source_that_stops_answering_half_way_through_a_month_writes_none_of_it(held):
@@ -507,3 +516,43 @@ def test_a_car_with_only_charges_can_have_an_addition_undone(held):
         c.execute("INSERT INTO charging_sessions (vin, session_start_date, session_end_date) VALUES (%s, %s, %s)", (VIN, NOW - 900 * DAY, NOW - 900 * DAY + H))
     got = undoable(held, missing.feed_windows("t", VIN, NOW, summaries([5]), lambda s: None), "teslafi-feed")
     assert got["known"] and got["drives"] == 1 and got["undo"]
+
+
+def test_an_import_over_an_addition_makes_it_the_imports(held):
+    import teslafi_history as th
+
+    got = undoable_after(held)
+    source, days = summaries([5]), ((NOW - 9 * DAY).date(), NOW.date())
+    out = th.build(source("t", "drives", *days), source("t", "charges", *days), VIN, None)
+    out["trips"][0]["destination_odometer"] += 1
+    with held.ours() as c:
+        history.write_history(c, VIN, "Alpha", "Tesla", None, None, out, "file:1", "Alpha.csv", teslamate_live.DEFAULT_TZ)
+    before = everything(held)
+    assert missing.take_out(held.ours, VIN, got["undo"]) == {"drives": 0, "charges": 0, "stay": 1} and everything(held) == before
+
+
+def undoable_after(p):
+    with p.ours() as c:
+        c.execute("INSERT INTO trips (vin, start_date, destination_date, start_odometer, destination_odometer) VALUES (%s, %s, %s, 10, 20)", (VIN, NOW - 900 * DAY, NOW - 900 * DAY + 20 * M))
+    return undoable(p, missing.feed_windows("t", VIN, NOW, summaries([5]), lambda s: None), "teslafi-feed")
+
+
+def test_a_drive_under_way_at_the_mark_is_brought_in_after_a_restart(held, feed):
+    at = NOW - 200 * DAY
+    with held.ours() as c:
+        c.execute("INSERT INTO cc_state (key, value) VALUES (%s, %s)", (f"teslafi_past:{VIN}", (at + 5 * M).isoformat()))
+    older(feed([200]))
+    assert [r["start_date"] for r in rows(held, "SELECT start_date FROM trips")] == [at]
+
+
+def test_older_history_stops_when_another_source_is_chosen_meanwhile(held, feed, monkeypatch):
+    p = feed([5, 200])
+    real = missing.held
+
+    def chosen(conn, vin, lo, hi):
+        conn.execute("INSERT INTO cc_state (key, value) VALUES (%s, 'tesla') ON CONFLICT DO NOTHING", (f"history_writer:{VIN}",))
+        return real(conn, vin, lo, hi)
+
+    monkeypatch.setattr(missing, "held", chosen)
+    older(p)
+    assert rows(held, "SELECT id FROM trips") == [] and not rows(held, "SELECT value FROM cc_state WHERE key = 'teslafi_past:" + VIN + "'") and VIN not in p.past_done

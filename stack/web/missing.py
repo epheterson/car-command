@@ -40,6 +40,10 @@ KINDS = (
 )
 
 
+class OtherWriter(Exception):
+    """The car's history was given to another source meanwhile."""
+
+
 def held(conn, vin: str, lo: datetime, hi: datetime) -> dict:
     """This car's drives and charges near [lo, hi] as (start, end, figure, figure), and the time its states cover."""
     out = {}
@@ -216,15 +220,16 @@ def part(out: dict, group: list[tuple]) -> dict:
     return {**p, "software": [], "first": lo, "last": hi, "rows": len(p["positions"]) + len(group)}
 
 
-def run(connect, windows, car: dict, source: str, tz, write: bool = False, progress=lambda pct, text: None, detail=None, undo=None) -> dict:
+def run(connect, windows, car: dict, source: str, tz, write: bool = False, progress=lambda pct, text: None, detail=None, undo=None, writer: str | None = None) -> dict:
     """Go through a source's `windows` of (from, to, replay or None, percent done), and count what is not held, or add
     it. `car` has vin, name, model and capacity; `source` is the word the import ids carry. `detail(group)` reads a
     stretch in full before it is written, for a source that lists its drives first. `undo(id)` is told each import id
     before it is written, so whoever keeps them for `take_out` has it whatever happens next. An error on the way carries
-    what was done by then as `so_far`: each stretch is kept as it is written."""
+    what was done by then as `so_far`: each stretch is kept as it is written. `writer`: nobody asked for this, so it
+    stops once another source is chosen to write the car's history."""
     got = {"drives": 0, "charges": 0, "miles": 0.0, "differ": 0, "positions": 0, "first": None, "last": None, "known": False, "list": []}
     try:
-        _through(got, connect, windows, car, source, tz, write, progress, detail, undo)
+        _through(got, connect, windows, car, source, tz, write, progress, detail, undo, writer)
     except Exception as err:
         err.so_far = got
         raise
@@ -232,7 +237,7 @@ def run(connect, windows, car: dict, source: str, tz, write: bool = False, progr
     return got
 
 
-def _through(got: dict, connect, windows, car: dict, source: str, tz, write: bool, progress, detail, undo) -> None:
+def _through(got: dict, connect, windows, car: dict, source: str, tz, write: bool, progress, detail, undo, writer) -> None:
     vin, name = car["vin"], car["name"]
     with connect() as conn:
         got["known"] = bool(_tuples(conn, "SELECT 1 WHERE EXISTS (SELECT 1 FROM trips WHERE vin = %s) OR EXISTS (SELECT 1 FROM charging_sessions WHERE vin = %s)", (vin, vin)))
@@ -256,10 +261,16 @@ def _through(got: dict, connect, windows, car: dict, source: str, tz, write: boo
                 if write:
                     history_writer.lock(conn, vin)
                     driveedits.lock(conn, vin)  # an import still writing takes only this one: what it brings is held once it is done
+                    if writer and history_writer.writes(conn, vin, writer) is False:
+                        raise OtherWriter("another source writes this car's history now")
                     a, b = group[0][0], max(g[1] for g in group)
                     now = held(conn, vin, a, b)
                     if any(h[0] < b and h[1] > a and h not in have[kind] for kind in ("drives", "charges") for h in now[kind]):
                         conn.commit()  # another writer brought some of it in since; the next check sees the rest
+                        continue
+                    # Tessie's list has no odometer, its routes do: only now can the miles say they are held on another day
+                    if detail and any(None not in (t["start_odometer"], t["destination_odometer"]) and covered(t["start_odometer"], t["destination_odometer"], now["miles"]) for t in whole["trips"]):
+                        got["differ"] += len(group)
                         continue
                     whole = {**between(whole, now), "software": []}
                     iid = f"fill:{source}:{vin}:{a:%Y-%m-%dT%H%M%S}:{b:%Y-%m-%dT%H%M%S}"  # both ends: the same id again would clear all the earlier one wrote
@@ -351,9 +362,9 @@ def file_windows(out: dict, now: datetime):
         yield out["first"], top, settled(out, out["first"], top, top), 92
 
 
-def feed_windows(token: str, vin: str, now: datetime, fetch=None, sleep=None, top: datetime | None = None):
+def feed_windows(token: str, vin: str, now: datetime, fetch=None, sleep=None, top: datetime | None = None, over: datetime | None = None):
     """TeslaFi's summaries by the token it is followed with, a quarter at a time from two days ago (or `top`) back,
-    until a year of them is empty."""
+    until a year of them is empty. `over`: when what is asked for has ended, where that is not `top` itself."""
     import teslafi_history as th
 
     fetch, sleep = fetch or th.http_fetch, sleep or time.sleep
@@ -367,7 +378,7 @@ def feed_windows(token: str, vin: str, now: datetime, fetch=None, sleep=None, to
             sleep(1)
         done += 1
         quiet = 0 if any(rows) else quiet + 1
-        yield lo, hi, settled(th.build(*rows, vin, None), lo, hi, top), min(95.0, done * 4.0)
+        yield lo, hi, settled(th.build(*rows, vin, None), lo, hi, over or top), min(95.0, done * 4.0)
         hi = lo
 
 
