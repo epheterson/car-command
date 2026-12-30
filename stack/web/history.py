@@ -21,6 +21,7 @@ import driveedits
 import fees
 import nosignal
 import settings as settings_mod
+import teslamate_gone
 from facts import ensure_tables, fill_facts
 from manual import DDL as MANUAL_DDL
 from places import PlaceIndex, is_home as is_home_place, place_for, resolve_merged
@@ -101,7 +102,7 @@ CREATE TABLE IF NOT EXISTS cc_fill_undo (
     vin       VARCHAR NOT NULL,
     data      JSONB NOT NULL
 );
-""" + nosignal.DDL
+""" + nosignal.DDL + teslamate_gone.DDL
 INTERVAL_TABLES = {  # table -> (value column, keyed by vin or drive)
     "states": ("state", "vin"),
     "connection_states": ("connection_state", "vin"),
@@ -877,7 +878,7 @@ def fill_gaps(conn, vin: str, since: datetime, dry_run: bool = False, auto: bool
         floor = gap_floor(conn, dry_run)
         if floor is None:
             return []
-    found = nosignal.plan(trips, fixes, _t(cap)[0] if cap else None, since, charges, floor)
+    found = teslamate_gone.not_gone(conn, vin, nosignal.plan(trips, fixes, _t(cap)[0] if cap else None, since, charges, floor), trips)
     if dry_run or not found:
         return found
     driveedits.lock(conn, vin)

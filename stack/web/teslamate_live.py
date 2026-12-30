@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import history_writer
+import teslamate_gone
 from history import _t, fill_after_import, first_logged, write_history
 from teslafi_import import USABLE_KWH
 from teslamate_import import replay_tables, samples_from_tables
@@ -31,6 +32,8 @@ LOG = logging.getLogger("carcommand.teslamate")
 DEFAULT_TZ = ZoneInfo("America/Los_Angeles")
 WINDOW = timedelta(hours=36)
 PAST_STEP = timedelta(days=30)  # a busy month is some 50,000 positions once thinned
+AROUND = timedelta(minutes=15)  # after its start: a deleted one's readings. Before it, an old backup's last ones may be
+LOOKUPS = 50
 PAST_BUDGET_S = 30  # how long one tick may spend on older history, so the newest position stays a minute old
 
 TOUCHING = timedelta(hours=1)  # an import that ends this close to where the next begins leaves nothing out between them
@@ -152,6 +155,24 @@ class TeslaMatePoller:
             (car_id, car_id),
         ).fetchall()
         return tuple(dict(rows[0]).values()) if rows else None
+
+    def held_there(self, tm, car_id: int) -> dict[str, dict[datetime, tuple]]:
+        """Every drive and charge TeslaMate holds for a car: {kind: {start: (id, end)}}."""
+        out = {}
+        for kind, table in (("drive", "drives"), ("charge", "charging_processes")):
+            rows = [dict(r) for r in tm.execute(f"SELECT id, start_date, end_date FROM {table} WHERE car_id = %s AND start_date IS NOT NULL", (car_id,)).fetchall()]
+            out[kind] = {r["start_date"].replace(tzinfo=timezone.utc): (r["id"], r["end_date"] and r["end_date"].replace(tzinfo=timezone.utc)) for r in rows}
+        return out
+
+    def with_readings(self, tm, car_id: int, starts: list[datetime]) -> set[int]:
+        """Which of these still have readings from their start on, by their place in the list. One query each, planned
+        for its own times (never prepared): planned for any, TeslaMate's index on them goes unused and it reads every
+        position. Of very many, a few spread among them speak for all."""
+        asked = range(0, len(starts), max(1, -(-len(starts) // LOOKUPS)))
+        sql = "SELECT 1 FROM positions WHERE car_id = %s AND date BETWEEN %s AND %s LIMIT 1"
+        at = [t.astimezone(timezone.utc).replace(tzinfo=None) for t in starts]
+        found = {n for n in asked if tm.execute(sql, (car_id, at[n], at[n] + AROUND), prepare=False).fetchone()}
+        return found if len(starts) <= LOOKUPS else set(range(len(starts))) if len(found) == len(asked) else set()
 
     def moved_on(self, tm, vin: str, car_id: int, p: dict | None) -> bool:
         """Whether the drive or charge under way has a newer reading than a tick ago, or the drive has just ended. Its
@@ -386,6 +407,20 @@ class TeslaMatePoller:
             if wrote:  # once a tick: the pages fill in as it goes
                 self.changed(vin)
 
+    def look_for_gone(self, tm, vin: str, car_id: int, now: datetime) -> None:
+        """What was deleted in TeslaMate, before the rebuild that would read its miles as a drive with no signal."""
+        try:
+            with self.connect() as conn:
+                if history_writer.writes(conn, vin, "teslamate") is False:
+                    return
+                with tm.transaction():  # a query that fails here must not take the rebuild's connection with it
+                    changed = teslamate_gone.check(conn, vin, self.held_there(tm, car_id), lambda starts: self.with_readings(tm, car_id, starts), now)
+                conn.commit()
+            if changed:
+                self.changed(vin)
+        except Exception as err:  # noqa: BLE001 - the rebuild goes on without it
+            LOG.warning("teslamate deletions for %s: %s", vin, err)
+
     def changed(self, vin: str) -> None:
         if self.on_history:
             self.on_history(vin)
@@ -421,6 +456,7 @@ class TeslaMatePoller:
                     self.readings[vin] = read
                 moved = stamp is not None and stamp != self.stamps.get(vin)
                 if last is None or moved or further or (now - last).total_seconds() >= self.rebuild_every_s:
+                    self.look_for_gone(tm, vin, car["id"], now)
                     try:
                         floor, resume = self.floors(vin)
                         tables = self.tables_since(tm, car["id"], self.open_window(vin, window_start(now, floor, resume), floor))

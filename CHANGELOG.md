@@ -4,7 +4,11 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+### Added
+- **A drive or charge deleted in TeslaMate is hidden here too.** Unhide brings it back. What you edited, tagged, added a note to or entered a cost for stays, and more than five at once wait for your answer. One from the last day and a half is taken out, as before.
+
 ### Fixed
+- **A drive deleted in TeslaMate no longer comes back** as a drive with no signal.
 - **Check for missing finds a drive right beside one you have:** one that began the second another ended was left out as different, and drives beside a stretch with no signal were counted as different.
 
 ## [0.3.4] - 2026-12-30

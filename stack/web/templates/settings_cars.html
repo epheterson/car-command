@@ -95,6 +95,10 @@
     </div>
     {% if imp is defined and imp and imp.notice and imp.notice.row == row %}<div class="set-notes"><p class="notice {{ imp.notice.kind }}" role="status">{{ imp.notice.text }}</p></div>{% endif %}
     {% if job %}{% include "_import_job.html" %}{% endif %}
+    {% if a.kind == 'teslamate' and a.get('used', true) %}{% for g in (gone or []) %}{% set n = g.drives + g.charges %}
+    <form method="post" action="{{ root }}/settings/teslamate/gone" class="set-row sub"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="vin" value="{{ g.vin }}">
+      <span class="set-l">{{ g.car }}: {% if g.drives %}{{ g.drives }} drive{{ 's' if g.drives != 1 }}{% endif %}{{ ' and ' if g.drives and g.charges }}{% if g.charges %}{{ g.charges }} charge{{ 's' if g.charges != 1 }}{% endif %} gone from TeslaMate {% call i.info("Hide or keep") %}A few deleted in TeslaMate are hidden here without asking. This many at once waits for you. Hidden ones leave the lists and totals, and Unhide brings each back. Any you edited, tagged, added a note to or entered a cost for stay.{% endcall %}</span>
+      <div class="set-c"><button type="submit" name="do" value="hide" class="btn sm">Hide them</button><button type="submit" name="do" value="keep" class="btn sm">Keep them</button></div></form>{% endfor %}{% endif %}
     {% if a.where == 'app' and a.kind == 'tesla' and pw_card %}<div class="set-row sub"><span class="set-l">Powerwall<span class="set-s">{{ pw_card.text }}</span></span><div class="set-c"><a class="btn sm{{ ' primary' if pw_card.todo }}" href="{{ root }}/settings/sources/tesla#pw">{{ pw_card.action }}</a></div></div>{% endif %}
     {% if a.where == 'app' and a.kind == 'teslamate' and a.readable %}{% set followed = a.config.get('vins') or [] %}
     <form method="post" action="{{ root }}/settings/sources/{{ a.id }}/cars" class="set-row sub follow"><input type="hidden" name="csrf_token" value="{{ csrf }}">

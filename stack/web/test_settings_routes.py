@@ -681,3 +681,18 @@ def test_a_price_that_makes_no_plan_is_refused_and_kept_on_the_page(bare, client
     assert r.status_code == 400 and saved == [], "nothing is half saved"
     assert "Not saved. Add the off-peak price." in r.text and "Saved.</p>" not in r.text
     assert '"peak0": "0.5"' in r.text and '"plan": "Night \\u003c/script\\u003e"' in r.text and "Night </script>" not in r.text, "what was typed comes back, as data"
+
+
+def test_many_gone_from_teslamate_are_asked_about_on_its_row(bare, client, kept, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(bare, "_teslamate_connect", lambda url: _TM())
+    client.post("/settings/sources", data=form(bare, {"kind": "teslamate", "url": "postgresql://tm:pw@tm.lan:5432/teslamate"}))
+    assert "gone from TeslaMate" not in client.get("/settings/cars").text
+    monkeypatch.setattr(bare.teslamate_gone, "asked", lambda conn, now: [{"vin": ALPHA, "drives": 6, "charges": 1}])
+    page = client.get("/settings/cars").text
+    assert "6 drives and 1 charge gone from TeslaMate" in page and "Hide them" in page and "Keep them" in page
+    said, told = [], []
+    monkeypatch.setattr(bare.teslamate_gone, "answer", lambda conn, vin, hide, now: said.append((vin, hide)) or hide)
+    monkeypatch.setattr(bare, "history_changed", told.append)
+    post = lambda do: client.post("/settings/teslamate/gone", data=form(bare, {"vin": ALPHA, "do": do})).status_code  # noqa: E731
+    assert (post("hide"), post("keep"), post("")) == (303, 303, 400)
+    assert said == [(ALPHA, True), (ALPHA, False)] and told == [ALPHA]
