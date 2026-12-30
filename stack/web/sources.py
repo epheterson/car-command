@@ -13,6 +13,8 @@ import re
 
 import sealing
 
+LEFT_UNFOLLOWED = "teslamate_unfollowed"  # cc_state: the unticked cars of a TeslaMate source since removed
+
 LUCID_REGIONS = {"us": "United States", "eu": "Europe", "me": "Middle East", "sa": "Saudi Arabia"}  # lucidmotors' Region values: each has its own servers
 KINDS = {"teslafi": "TeslaFi", "teslamate": "TeslaMate", "lucid": "Lucid", "tesla": "Tesla", "carconnectivity": "CarConnectivity"}
 
@@ -163,6 +165,21 @@ def unfollowed(rows: list[dict]) -> set[str]:
         if r["kind"] == "teslamate" and r["enabled"] and config.get("vins"):
             out |= {c["vin"] for c in config.get("cars") or []} - set(config["vins"])
     return out
+
+
+def leave_unfollowed(conn, row: dict) -> None:
+    """A TeslaMate source is going: keep which of its cars were not followed, which only its row knew."""
+    import json
+
+    value = json.dumps(sorted(unfollowed([row])))
+    conn.execute("INSERT INTO cc_state (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (LEFT_UNFOLLOWED, value))
+
+
+def left_unfollowed(conn) -> set[str]:
+    import json
+
+    row = conn.execute("SELECT value FROM cc_state WHERE key = %s", (LEFT_UNFOLLOWED,)).fetchone()
+    return set(json.loads(row["value"] if isinstance(row, dict) else row[0])) if row else set()
 
 
 def scrub(text: str, *secrets: str) -> str:

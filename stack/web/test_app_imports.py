@@ -3174,7 +3174,17 @@ def test_round_four_renders_plurals_sizes_placeholders_and_a_full_width_address_
 
 
 def _round_four(env, filters):
-    imp = env.get_template("_import.html").render(
+    imp = env.get_template("settings_cars.html").render(
+        section="cars",
+        label="Cars and sources",
+        cars=[],
+        accounts=[],
+        sources=[],
+        env_sources=[],
+        st={},
+        conv={},
+        car=None,
+        vehicles=[],
         imp={
             "job": {"state": "done", "kind": "teslamate", "step": "", "pct": 100, "error": None, "places": 1, "result": {"drives": 4, "charges": 1, "days": 1}, "items": []},
             "staged": [],

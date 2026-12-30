@@ -6,7 +6,15 @@ from __future__ import annotations
 
 from datetime import datetime, time, timedelta, timezone
 
+import places
+
 MOST = 12
+# What makes a stop likely (`likely`): long enough parked there before to be a stop, silence left over after the miles at a
+# back-road speed, and miles the way through the place accounts for when the way straight on does not.
+STAY = timedelta(minutes=20)
+SPARE_H, SLOW_MPH = 0.5, 30.0
+LEAST, MOST_OF, STRAIGHT = 0.6, 1.03, 0.8  # of the miles driven, as the crow flies
+SAME_M = 300.0
 
 
 def moment(text: str, start: datetime, end: datetime, tz) -> datetime | None:
@@ -57,3 +65,25 @@ def arrivals(vin: str, start: datetime, stops: list[dict] | None) -> list[tuple]
             at = datetime.fromisoformat(s["at"]) if s["at"] else start
             out.append((vin, s["lat"], s["lon"], at, at))
     return out
+
+
+def likely(lost: tuple, back: tuple, miles: float | None, start: datetime, end: datetime, vin: str, ends: list[tuple]) -> dict | None:
+    """The one place this car has parked at that explains a stretch: {"lat", "lon", "at": when it last parked there}. None
+    when no place fits, or several do. `ends` is app.place_arrivals()."""
+    if not miles or None in (*lost, *back) or (end - start).total_seconds() / 3600 - miles / SLOW_MPH < SPARE_H:
+        return None
+    ran = miles * 1609.344
+    if places.distance_m(*lost, *back) > STRAIGHT * ran:
+        return None
+    found = None
+    for v, lat, lon, arrived, left in ends:
+        if v != vin or left is None or left - arrived < STAY:
+            continue
+        there, on = places.distance_m(*lost, lat, lon), places.distance_m(lat, lon, *back)
+        if min(there, on) < SAME_M or not LEAST * ran <= there + on <= MOST_OF * ran:
+            continue
+        if found and places.distance_m(found["lat"], found["lon"], lat, lon) > SAME_M:
+            return None
+        if not found or arrived > found["at"]:
+            found = {"lat": lat, "lon": lon, "at": arrived}
+    return found

@@ -4,6 +4,28 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-30
+
+### Highlights
+- **Check for missing history:** compare TeslaMate, TeslaFi or Tessie with what you have and add only what is missing. What you have is never changed, and Undo takes an addition back.
+- **Connect TeslaFi and its whole history comes in by itself.** An export adds the routes and charge curves.
+- **TeslaMate drives and charges update every minute as they go,** and the car says Charging while it charges. Thanks to @opdx0!
+
+### Added
+- **Check for missing history:** compare TeslaMate, TeslaFi or Tessie with what you have, see what is missing drive by drive, and add only that. What you have is never changed, anything that does not fit it is left out, and Undo takes an addition back, one cut short by an error or a restart too. A source you have connected is checked from its own row, with nothing to type and the result right under it; ask for several and they take turns ([sources.md](docs/sources.md#importing-history)).
+- **TeslaFi brings its whole history by itself:** connecting a token now loads every drive and charge from before what you have, in the background. An export adds what TeslaFi's API leaves out: routes, speed along the way and charge curves.
+
+- **An offline stretch suggests where the car stopped:** when just one place it has parked at before fits the miles, its page asks "Stopped at …?" and Yes adds it.
+
+### Changed
+- **One place to add things:** the one-time imports (a TeslaFi export, a copy of a TeslaMate database, Tessie) moved from Bring history in to Add a source, each under its service.
+- **A TeslaMate drive or charge under way keeps up:** its miles, battery level and energy are read each minute as it goes, not every ten. Thanks to @opdx0.
+
+### Fixed
+- **A TeslaFi export adds its routes to the last year too:** with a token connected first, it stopped where TeslaFi's summaries began.
+- **A Tesla through TeslaMate says Charging while it charges:** it read as parked, with no charging banner. Thanks to @opdx0.
+- **Cars unticked under Follow stay hidden after TeslaMate is removed:** they came back on the pages, since the choice went with the source. Add TeslaMate again and every car is followed, as before. Thanks to @opdx0.
+
 ## [0.3.3] - 2026-12-28
 
 ### Highlights

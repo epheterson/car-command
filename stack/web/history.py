@@ -10,6 +10,8 @@ logger took over (TeslaMate until Car Command's first row, say).
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -92,6 +94,13 @@ CREATE TABLE IF NOT EXISTS cc_charge_extras (
     PRIMARY KEY (vin, start_date)
 );
 ALTER TABLE cc_software ADD COLUMN IF NOT EXISTS import_id VARCHAR;
+-- what a fill (missing.py) wrote and what it wrote over, so it can be taken out again (undo_fill);
+-- kept until the owner closes its result
+CREATE TABLE IF NOT EXISTS cc_fill_undo (
+    import_id VARCHAR PRIMARY KEY,
+    vin       VARCHAR NOT NULL,
+    data      JSONB NOT NULL
+);
 """ + nosignal.DDL
 INTERVAL_TABLES = {  # table -> (value column, keyed by vin or drive)
     "states": ("state", "vin"),
@@ -175,7 +184,8 @@ def first_logged(conn, vin: str) -> datetime | None:
 
 
 # The filenames the rolling writers give their imports: a live source, not a file someone loaded.
-LIVE_IMPORTS = ("tesla stream", "teslafi feed", "teslafi history", "teslamate live", "teslamate past")
+# TeslaFi's summaries ("teslafi history") are not among them: an export of the same days has their routes, and replaces them.
+LIVE_IMPORTS = ("tesla stream", "teslafi feed", "teslamate live", "teslamate past")
 
 
 def live_since(conn, vin: str) -> datetime | None:
@@ -329,6 +339,128 @@ def keep_heads(rows, heads) -> list:
     return out + rows
 
 
+def held_runs(conn, vin: str, drive_id, lo: datetime, hi: datetime) -> dict:
+    """Every stretch that touches [lo, hi], by its key in a replay: what a fill puts back around what it writes."""
+    out = {}
+    for table, key, by, cols in RUN_TABLES:
+        rows = conn.execute(
+            f"SELECT first_date, last_date, {', '.join(cols)} FROM {table} WHERE {'vin' if by == 'vin' else 'drive_id'} = %s AND last_date >= %s AND first_date <= %s ORDER BY first_date",
+            (vin if by == "vin" else drive_id, lo, hi),
+        ).fetchall()
+        out[key] = [(r[0], r[1], r[2] if len(cols) == 1 else tuple(r[2:])) for r in map(_t, rows)]
+    return out
+
+
+def keep_around(rows, held, lo: datetime, hi: datetime) -> list:
+    """A fill's stretches for one table between the parts of the held ones that reach out of [lo, hi]. A part that
+    the fill's first or last stretch carries on (same value) stays one stretch with it; with nothing new for the
+    table, the held ones stay as they were."""
+    rows = sorted(rows, key=lambda r: r[0])
+    if not rows:
+        return list(held)
+    before, after = [(a, min(b, lo), v) for a, b, v in held if a < lo], [(max(a, hi), b, v) for a, b, v in held if b > hi]
+    if after and rows[-1][0] == rows[-1][1] == after[0][0]:
+        rows.pop()  # a reading at the very end: the held stretch says the same moment, and one row may start there
+    if not rows:
+        return list(held)
+    if before and before[-1][1] == rows[0][0] and before[-1][2] == rows[0][2]:
+        rows[0] = (before.pop()[0], *rows[0][1:])
+    if after and after[0][0] == rows[-1][1] and after[0][2] == rows[-1][2]:
+        rows[-1] = (rows[-1][0], after.pop(0)[1], rows[-1][2])
+    return before + rows + after
+
+
+class HeldChanged(Exception):
+    """A fill would have changed something already held: none of it is written."""
+
+
+def held_marks(conn, vin: str, out: dict, import_id: str, upto: tuple[int, int] | None = None) -> tuple:
+    """The newest drive and charge id, then a mark of every drive, charge and reading held that a fill of `out` must
+    leave as it is. With `upto`, the ids from before it: what it wrote itself is not looked at."""
+    ids, marks = [], []
+    for n, (table, key, at, extras) in enumerate((("trips", "trips", "start_date", "cc_trip_extras"), ("charging_sessions", "charging_sessions", "session_start_date", "cc_charge_extras"))):
+        top = upto[n] if upto else _t(conn.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone())[0]
+        ids.append(top)
+        marks.append(_t(conn.execute(f"SELECT COUNT(*), md5(string_agg(t::text, '|' ORDER BY id)) FROM {table} t WHERE vin = %s AND id <= %s", (vin, top)).fetchone()))
+        new = [r[at] for r in out[key]]
+        marks.append(_t(conn.execute(f"SELECT COUNT(*), md5(string_agg(t::text, '|' ORDER BY start_date)) FROM {extras} t WHERE vin = %s AND NOT start_date = ANY(%s)", (vin, new)).fetchone()))
+    sql = "SELECT COUNT(*) FROM cc_positions WHERE vin = %s AND at BETWEEN %s AND %s AND import_id IS DISTINCT FROM %s"
+    marks.append(_t(conn.execute(sql, (vin, out["first"], out["last"], import_id)).fetchone()))
+    return tuple(ids), marks
+
+
+def outside(runs: dict, lo: datetime, hi: datetime) -> dict:
+    """The parts of these stretches that lie out of [lo, hi]."""
+    return {k: [(a, min(b, lo), v) for a, b, v in rows if a < lo] + [(max(a, hi), b, v) for a, b, v in rows if b > hi] for k, rows in runs.items()}
+
+
+def _clear_runs(conn, vin: str, drive_id, lo: datetime, hi: datetime) -> None:
+    for table, _key, by, _cols in RUN_TABLES:
+        conn.execute(f"DELETE FROM {table} WHERE {'vin' if by == 'vin' else 'drive_id'} = %s AND last_date >= %s AND first_date <= %s", (vin if by == "vin" else drive_id, lo, hi))
+
+
+def _clear_fill(conn, vin: str, drive_id, import_id: str, out: dict) -> None:
+    """Make room for a fill: the stretches it is about to write again, and what this very fill wrote before. Never a
+    drive or a charge: one that is held is not missing, though it may end the second this one begins."""
+    _clear_runs(conn, vin, drive_id, out["first"], out["last"])
+    for table in ("cc_positions", "cc_software"):
+        conn.execute(f"DELETE FROM {table} WHERE import_id = %s", (import_id,))
+    conn.execute("DELETE FROM cc_imports WHERE id = %s", (import_id,))
+    # left by a drive or charge that is gone: nothing held starts when a missing one does
+    conn.execute("DELETE FROM cc_trip_extras WHERE vin = %s AND start_date = ANY(%s)", (vin, [t["start_date"] for t in out["trips"]]))
+    conn.execute("DELETE FROM cc_charge_extras WHERE vin = %s AND start_date = ANY(%s)", (vin, [c["session_start_date"] for c in out["charging_sessions"]]))
+
+
+def _runs_mark(runs: dict) -> str:
+    return hashlib.md5(json.dumps(runs, default=lambda t: f"{t.timestamp():.6f}").encode()).hexdigest()
+
+
+def _written(conn, vin: str, ids: tuple[int, int]) -> list:
+    """The drives and charges written after these ids, as (id, start, end) in text."""
+    got = []
+    for top, (table, a, b) in zip(ids, (("trips", "start_date", "destination_date"), ("charging_sessions", "session_start_date", "session_end_date"))):
+        rows = conn.execute(f"SELECT id, {a}, {b} FROM {table} WHERE vin = %s AND id > %s ORDER BY id", (vin, top)).fetchall()
+        got.append([[i, x.isoformat(), y.isoformat()] for i, x, y in map(_t, rows)])
+    return got
+
+
+def undo_fill(conn, vin: str, import_id: str) -> tuple[int, int] | None:
+    """Take a fill out and put back the stretches it wrote over: (drives, charges) gone, or None when it is not kept, or
+    when what it wrote has been changed since (edited, or imported over): then it stays. The caller commits."""
+    driveedits.lock(conn, vin)
+    row = _t(conn.execute("SELECT data FROM cc_fill_undo WHERE import_id = %s AND vin = %s", (import_id, vin)).fetchone())
+    if row is None:
+        return 0, 0  # never written (it was noted first), or taken out already
+    was = row[0]
+    lo, hi, drive_id = datetime.fromisoformat(was["lo"]), datetime.fromisoformat(was["hi"]), was["drive_id"]
+    trips, charges = was["written"]
+    for rows, table, a, b in ((trips, "trips", "start_date", "destination_date"), (charges, "charging_sessions", "session_start_date", "session_end_date")):
+        now = {i: (x, y) for i, x, y in map(_t, conn.execute(f"SELECT id, {a}, {b} FROM {table} WHERE id = ANY(%s)", ([r[0] for r in rows],)).fetchall())}
+        if any(now.get(i) != (datetime.fromisoformat(x), datetime.fromisoformat(y)) for i, x, y in rows):
+            return None
+    if _runs_mark(held_runs(conn, vin, drive_id, lo, hi)) != was["runs_after"]:
+        return None
+    ids, starts = [r[0] for r in trips], [datetime.fromisoformat(r[1]) for r in trips]
+    cids, cstarts = [r[0] for r in charges], [datetime.fromisoformat(r[1]) for r in charges]
+    driveedits.forget(conn, vin, ids, starts)
+    for table, col, gone in (("cc_drive_tags", "trip_id", ids), ("cc_charge_facts", "session_id", cids)):
+        if gone and driveedits._has(conn, table):
+            conn.execute(f"DELETE FROM {table} WHERE {col} = ANY(%s)", (gone,))
+    conn.execute("DELETE FROM trips WHERE id = ANY(%s)", (ids,))
+    conn.execute("DELETE FROM charging_sessions WHERE id = ANY(%s)", (cids,))
+    conn.execute("DELETE FROM cc_trip_extras WHERE vin = %s AND start_date = ANY(%s)", (vin, starts))
+    conn.execute("DELETE FROM cc_charge_extras WHERE vin = %s AND start_date = ANY(%s)", (vin, cstarts))
+    conn.execute("DELETE FROM cc_positions WHERE import_id = %s", (import_id,))
+    conn.execute("DELETE FROM cc_software WHERE import_id = %s", (import_id,))
+    _clear_runs(conn, vin, drive_id, lo, hi)
+    for table, key, by, cols in RUN_TABLES:
+        rows = ((vin if by == "vin" else drive_id, datetime.fromisoformat(a), datetime.fromisoformat(b), *(v if len(cols) > 1 else (v,))) for a, b, v in was["runs"][key])
+        copy_rows(conn, table, ("vin" if by == "vin" else "drive_id", "first_date", "last_date", *cols), rows)
+    conn.execute("DELETE FROM cc_imports WHERE id = %s", (import_id,))
+    conn.execute("DELETE FROM cc_fill_undo WHERE import_id = %s", (import_id,))
+    return len(trips), len(charges)
+
+
 def with_kept_ids(rows, kept: dict, at: int) -> tuple[list, list]:
     """Split rows into those that take back the id of the row that started at the same
     moment before a rewrite (the id prepended) and the rest. Each id goes back once."""
@@ -351,7 +483,24 @@ def moved_ends(reuse: list, ends: dict) -> list:
     return [r for r in reuse if r[0] in ends and ends[r[0]] != r[3]]
 
 
-def write_history(conn, vin: str, name: str, manufacturer: str, model: str | None, capacity: float | None, out: dict, import_id: str, filename: str, tz: ZoneInfo, rolling: bool = False) -> dict:
+def write_history(
+    conn,
+    vin: str,
+    name: str,
+    manufacturer: str,
+    model: str | None,
+    capacity: float | None,
+    out: dict,
+    import_id: str,
+    filename: str,
+    tz: ZoneInfo,
+    rolling: bool = False,
+    fill: bool = False,
+    undo: bool = False,
+) -> dict:
+    """Write a replay under one import id. `rolling`: a window that moves on (replace_span). `fill`: a hole in what
+    other sources hold (missing.py): no drive, charge or reading they hold is touched, checked before it is committed
+    (HeldChanged), and `undo` keeps what it takes to take it out again."""
     # cc_positions belongs to the recorder, columns and all. An import can run before
     # the recorder ever has, on a database that has only just been created, so its
     # schema is applied here rather than assumed.
@@ -368,11 +517,16 @@ def write_history(conn, vin: str, name: str, manufacturer: str, model: str | Non
     if capacity:
         conn.execute("UPDATE drives SET capacity = %s WHERE id = %s AND capacity IS NULL", (capacity, drive_id))
     a, b = out["first"], out["last"]
+    if fill:
+        around = held_runs(conn, vin, drive_id, a, b)
+        ids, marks = held_marks(conn, vin, out, import_id)
     # Re-import: remove what this import produced last time.
     prev = _t(conn.execute("SELECT first_at, last_at FROM cc_imports WHERE id = %s", (import_id,)).fetchone())
     first_at = a
     kept = {"trips": {}, "charging_sessions": {}}
-    if prev:
+    if fill:
+        _clear_fill(conn, vin, drive_id, import_id, out)
+    elif prev:
         lo, hi, first_at = replace_span(prev, a, b, rolling)
         driveedits.unapply(conn, vin, lo, hi)  # the drives go back as the source had them, and the edits are put on again below
         kept = clear_import(conn, vin, drive_id, import_id, lo, hi, rolling)
@@ -389,7 +543,12 @@ def write_history(conn, vin: str, name: str, manufacturer: str, model: str | Non
         if not rolling:
             clear_overlap(conn, vin, import_id, a, b)
     counts = {}
-    out = {**out, **{k: keep_heads(out.get(k, []), kept.get("heads", {}).get(k)) for _, k, *_ in RUN_TABLES}}
+    if fill:
+        # a table with readings of its own inside the hole keeps them; where the car was held parked, the drive goes in
+        own = lambda k: k not in ("states", "charging_states") and any(a < t < b for r in around[k] for t in r[:2])  # noqa: E731
+        out = {**out, **{k: around[k] if own(k) else keep_around(out.get(k, []), around[k], a, b) for _, k, *_ in RUN_TABLES}}
+    else:
+        out = {**out, **{k: keep_heads(out.get(k, []), kept.get("heads", {}).get(k)) for _, k, *_ in RUN_TABLES}}
     for table, (col, key) in INTERVAL_TABLES.items():
         rows = out[table]
         if key == "vin":
@@ -481,6 +640,19 @@ def write_history(conn, vin: str, name: str, manufacturer: str, model: str | Non
         conn, "cc_charging_electrics", ("vin", "first_date", "last_date", "volts", "amps"), ((vin, a, b, v[0], v[1]) for a, b, v in out.get("charging_electrics", []))
     )
     counts["cc_software"] = copy_rows(conn, "cc_software", ("vin", "version", "seen_at", "import_id"), ((vin, v, x, import_id) for x, _y, v in real_software_changes(conn, vin, out["software"])))
+    if fill:
+        sql = "INSERT INTO cc_imports (id, vin, filename, rows, first_at, last_at) VALUES (%s, %s, %s, %s, %s, %s)"
+        conn.execute(sql, (import_id, vin, filename, out["rows"], a, b))
+        after = held_runs(conn, vin, drive_id, a, b)
+        if held_marks(conn, vin, out, import_id, ids)[1] != marks or outside(after, a, b) != outside(around, a, b):
+            conn.rollback()
+            raise HeldChanged(import_id)
+        if undo:
+            data = {"lo": a, "hi": b, "drive_id": drive_id, "written": _written(conn, vin, ids), "runs": around, "runs_after": _runs_mark(after)}
+            sql = "INSERT INTO cc_fill_undo (import_id, vin, data) VALUES (%s, %s, %s) ON CONFLICT (import_id) DO UPDATE SET data = EXCLUDED.data"
+            conn.execute(sql, (import_id, vin, json.dumps(data, default=lambda t: t.isoformat())))
+        conn.commit()
+        return counts
     counts["drive_edits"] = driveedits.reapply(conn, vin)
     # the recent past only: older gaps are filled by hand (make fill-gaps). What this import just removed of
     # those goes back first, however old and whether or not the automatic fill would have made it.

@@ -23,6 +23,7 @@ import sys
 import json
 import logging
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -79,6 +80,7 @@ def window_start(raw: list[tuple[datetime, dict]], now: datetime, floor: datetim
     return start
 
 
+PAST_BUDGET_S = 30  # how long one tick may spend on older history, so the newest position stays a minute old
 # A car that stops driving or charging has its history rewritten on the next poll, not on the hour.
 ACTIVE_STATES = ("Driving", "Charging")
 
@@ -96,6 +98,10 @@ class TeslaFiPoller:
         self.last_pos: dict[str, dict] = {}
         self.last_rebuild: dict[str, datetime] = {}
         self.caught_up: set[str] = set()  # cars whose history hole was filled this start
+        self.on_history = None  # called with the VIN when older drives or charges have come in
+        self.past_done: set[str] = set()  # the cars whose older history is all in
+        self.past_wait: dict[str, datetime] = {}  # vin -> when to try again after a failure
+        self.past_run: dict[str, tuple[dict, object]] = {}  # vin -> the car as written, and its older summaries, a quarter at a time
         self.active: dict[str, bool] = {}  # vin -> driving or charging at the last poll
         self.ended: set[str] = set()  # cars whose drive or charge just ended: rebuild now, not on the hour
         self.task: asyncio.Task | None = None
@@ -119,6 +125,7 @@ class TeslaFiPoller:
     def use(self, tokens: list[str]) -> None:
         """New tokens, from Settings, while running. The loop reads self.tokens every tick."""
         self._parse(tokens)
+        self.past_run = {}  # each holds its token; the next tick carries on from where it got to
         self._ensure_running()
 
     def _ensure_running(self) -> None:
@@ -285,6 +292,9 @@ class TeslaFiPoller:
                             conn.commit()
                     except Exception:  # noqa: BLE001
                         pass
+        until = time.monotonic() + PAST_BUDGET_S
+        for token, vin in list(self.vin_for_token.items()):
+            self.past(vin, token, now, until)
 
     async def run(self) -> None:
         while True:
@@ -323,6 +333,61 @@ class TeslaFiPoller:
             conn.commit()
         LOG.info("teslafi history for %s %s..%s: %s", vin, window[0], window[1], counts)
         return counts
+
+    # ---- older history
+    def past_open(self, vin: str, token: str, now: datetime) -> tuple[dict, object] | None:
+        """The car and TeslaFi's summaries from before anything held, or None when there are none to ask for. A hole
+        inside what is held is Check for missing's: the owner sees it before it is filled."""
+        import missing
+
+        with self.connect() as conn:
+            if history_writer.writes(conn, vin, "teslafi") is False:
+                self.past_wait[vin] = now + timedelta(seconds=self.rebuild_every_s)
+                return None  # another source writes this car's history
+            kept = _t(conn.execute("SELECT value FROM cc_state WHERE key = %s", (f"teslafi_past:{vin}",)).fetchone())
+            if kept and kept[0] == "done":
+                self.past_done.add(vin)
+                return None
+            car = _t(conn.execute("SELECT name, model FROM vehicles WHERE vin = %s", (vin,)).fetchone()) or (None, None)
+            held = _t(conn.execute("SELECT LEAST((SELECT MIN(first_at) FROM cc_imports WHERE vin = %s), (SELECT MIN(start_date) FROM trips WHERE vin = %s)) AS t", (vin, vin)).fetchone())[0]
+        top = datetime.fromisoformat(kept[0]) if kept else min(now - missing.SETTLED, held or now)
+        model = car[1] or model_from_vin(vin)
+        ours = {"vin": vin, "name": car[0] or vin, "model": model, "capacity": USABLE_KWH.get(model or "")}
+        return ours, missing.feed_windows(token, vin, now, top=top)
+
+    def past(self, vin: str, token: str, now: datetime, until: float) -> None:
+        """Bring in what TeslaFi logged before anything held, newest first, for as long as this tick may take."""
+        import missing
+
+        if vin in self.past_done or now < self.past_wait.get(vin, now):
+            return
+        added = 0
+        try:
+            opened = self.past_run.get(vin) or self.past_open(vin, token, now)
+            if opened is None:
+                return
+            self.past_run[vin] = opened
+            car, windows = opened
+            while time.monotonic() < until:
+                window = next(windows, None)
+                if window:
+                    got = missing.run(self.connect, [window], car, "teslafi-feed", self.tz, write=True)
+                    added += got["drives"] + got["charges"]
+                with self.connect() as conn:
+                    self.note(conn, vin, window[0].isoformat() if window else "done", key="teslafi_past")
+                    conn.commit()
+                if window is None:
+                    self.past_done.add(vin)
+                    self.past_run.pop(vin, None)
+                    LOG.info("teslafi history %s: all of it is in", vin)
+                    return
+        except Exception as err:  # noqa: BLE001 - older history can wait; the live car cannot
+            LOG.warning("teslafi older history for %s: %s", vin, str(err).replace(token, "***"))
+            self.past_run.pop(vin, None)
+            self.past_wait[vin] = now + timedelta(seconds=self.rebuild_every_s)
+        finally:
+            if added and self.on_history:
+                self.on_history(vin)
 
     def start(self) -> None:
         if not self.tokens:
