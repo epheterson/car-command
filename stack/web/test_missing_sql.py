@@ -334,6 +334,23 @@ def test_an_export_puts_its_routes_in_place_of_the_summaries(held, tmp_path, mon
 
 
 # ---- nothing held is ever made worse
+def test_a_drive_missing_between_two_held_to_the_second_is_added_and_they_stay(held):
+    windows = lambda: missing.feed_windows("t", VIN, NOW, summaries([5]), lambda s: None)  # noqa: E731
+    bring(held, windows(), "teslafi-feed", write=True)
+    (it,) = everything(held)["trips"]
+    a, b, x, y = it["start_date"], it["destination_date"], it["start_odometer"], it["destination_odometer"]
+    with held.ours() as c:
+        c.execute("DELETE FROM trips")
+        for p, q, u, v in ((a - H, a, x - 30, x), (b, b + H, y, y + 30)):
+            c.execute("INSERT INTO trips (vin, start_date, destination_date, start_odometer, destination_odometer) VALUES (%s, %s, %s, %s, %s)", (VIN, p, q, u, v))
+    before = rows(held, "SELECT * FROM trips ORDER BY start_date")
+    got = bring(held, windows(), "teslafi-feed", write=True)
+    after = rows(held, "SELECT * FROM trips ORDER BY start_date")
+    assert (got["drives"], got["differ"]) == (1, 0) and [after[0], after[2]] == before and (after[1]["start_date"], after[1]["destination_date"]) == (a, b)
+    again = bring(held, windows(), "teslafi-feed")
+    assert (again["drives"], again["differ"]) == (0, 0)
+
+
 def test_a_charge_added_the_second_a_held_drive_ends_leaves_the_drive_alone(held):
     look = lambda write=False: bring(held, missing.feed_windows("t", VIN, NOW, summaries([5]), lambda s: None), "teslafi-feed", write)  # noqa: E731
     at = NOW - 5 * DAY + 3 * H  # the charge begins here

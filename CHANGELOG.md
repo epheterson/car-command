@@ -4,6 +4,9 @@ Newest first. The format follows [Keep a Changelog](https://keepachangelog.com/e
 
 ## [Unreleased]
 
+### Fixed
+- **Check for missing finds a drive right beside one you have:** one that began the second another ended was left out as different, and drives beside a stretch with no signal were counted as different.
+
 ## [0.3.4] - 2026-12-30
 
 ### Highlights
