@@ -172,6 +172,7 @@ import recentrange
 import settingsform
 import zonelist
 import sources
+import teslamate_gone
 import connectors
 import gapstops
 import garageclose
@@ -2822,7 +2823,7 @@ def api_methods_allowed(scope) -> list[str]:
     return sorted(allowed)
 
 
-GUESTS_OUT = re.compile(r"/settings/(sources|energy|alerts|import)(/|$)")
+GUESTS_OUT = re.compile(r"/settings/(sources|energy|alerts|import|teslamate)(/|$)")
 
 
 @site.middleware("http")
@@ -6275,6 +6276,7 @@ def software_page(request: Request):
 
 def set_hidden(kind: str, ref_id: int, hidden: bool) -> None:
     with db() as conn:
+        teslamate_gone.by_hand(conn, kind, ref_id)
         if hidden:
             conn.execute("INSERT INTO cc_hidden (kind, ref_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (kind, ref_id))
         else:
@@ -6887,6 +6889,11 @@ def settings_render(request: Request, section: str, **extra) -> HTMLResponse:
             renamed=st.get("car_names") or {},
             imp={**IMPORTS.view(), "hidden": hidden_cars(), "typed": IMPORTS.take_typed(), "mate": bool(eff["teslamate"]["url"]), "fi": bool(eff["teslafi"])},
         )
+        if eff["teslamate"]["url"]:
+            followed = eff["teslamate"]["vins"]  # none ticked follows them all
+            with db() as conn:
+                gone = teslamate_gone.asked(conn, datetime.now(timezone.utc))
+            ctx["gone"] = [{**g, "car": names.get(g["vin"], g["vin"][-6:])} for g in gone if g["vin"] not in hidden_cars() and (not followed or g["vin"] in followed)]
         try:
             ctx["pw_card"] = energypage.cars_card(energy_config(), tesla_energy_scope())
         except Exception as err:  # noqa: BLE001 - the page does not wait on the Powerwall's line
@@ -9353,6 +9360,20 @@ def source_cars(request: Request, source_id: int, form: FormData = Depends(poste
         sources.set_config(conn, source_id, {**row["config"], "vins": chosen})
         conn.commit()
     apply_sources()
+    return to_site(request, f"/settings/cars?saved=1{_vin_q(request, '&')}")
+
+
+@site.post("/settings/teslamate/gone")
+def teslamate_gone_answer(request: Request, form: FormData = Depends(posted)):
+    """Hide what many deletions in TeslaMate left here, or keep it (teslamate_gone.asked)."""
+    vin, do = str(form.get("vin") or ""), form.get("do")
+    if do not in ("hide", "keep"):
+        raise HTTPException(400, "Hide them or keep them.")
+    with db() as conn:
+        changed = teslamate_gone.answer(conn, vin, do == "hide", datetime.now(timezone.utc))
+        conn.commit()
+    if changed:
+        history_changed(vin)
     return to_site(request, f"/settings/cars?saved=1{_vin_q(request, '&')}")
 
 
