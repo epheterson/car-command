@@ -167,7 +167,10 @@ def _went(conn, vin: str, start: datetime) -> bool:
 
 
 def by_hand(conn, kind: str, ref_id: int) -> None:
-    """Someone hid or unhid this one: from now on that is theirs, whatever TeslaMate does."""
+    """Someone hides or unhides this one: from now on that is theirs, whatever TeslaMate does. Before the change
+    itself: a check under way may be showing it again, and is waited for."""
+    table = "trips" if kind == "drive" else "charging_sessions"
+    conn.execute(f"SELECT pg_advisory_xact_lock(%s, hashtext(vin)) FROM {table} WHERE id = %s", (driveedits.LOCK, ref_id))  # driveedits.lock
     conn.execute("UPDATE cc_teslamate_rows SET hid = array_remove(hid, %s) WHERE kind = %s AND %s = ANY(hid)", (ref_id, kind, ref_id))
 
 

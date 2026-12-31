@@ -1863,6 +1863,8 @@ def test_hiding_a_drive_makes_its_cars_recent_efficiency_stale_but_hiding_a_char
 
     monkeypatch.setattr(app_module, "db", lambda: Conn())
     app_module.set_hidden("drive", 42, True)
+    order = [next(n for n, (q, _) in enumerate(ran) if part in q) for part in ("pg_advisory_xact_lock", "INSERT INTO cc_hidden")]
+    assert order == sorted(order), "a look at what is gone from TeslaMate is waited for before the change"
     stale = [(q, p) for q, p in ran if "recent_updated_at" in q]
     assert len(stale) == 1 and "NULL" in stale[0][0] and stale[0][1] == (42,), "the figure is worked out again at the next pass, not up to a day later"
     ran.clear()

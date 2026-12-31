@@ -696,3 +696,19 @@ def test_many_gone_from_teslamate_are_asked_about_on_its_row(bare, client, kept,
     post = lambda do: client.post("/settings/teslamate/gone", data=form(bare, {"vin": ALPHA, "do": do})).status_code  # noqa: E731
     assert (post("hide"), post("keep"), post("")) == (303, 303, 400)
     assert said == [(ALPHA, True), (ALPHA, False)] and told == [ALPHA]
+
+
+def test_what_is_gone_is_asked_about_once_and_only_for_a_car_still_followed(bare, client, kept, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(bare, "_teslamate_connect", lambda url: _TM())
+    client.post("/settings/sources", data=form(bare, {"kind": "teslamate", "url": "postgresql://tm:pw@tm.lan:5432/teslamate"}))
+    monkeypatch.setattr(bare.teslamate_gone, "asked", lambda conn, now: [{"vin": v, "drives": 6, "charges": 0} for v in (ALPHA, BRAVO)])
+    monkeypatch.setattr(bare, "hidden_cars", lambda: set())  # an unticked car another source has too still shows
+    load, asked = bare.sources.load, lambda: client.get("/settings/cars").text.count("gone from TeslaMate")
+    with_row = lambda **kw: monkeypatch.setattr(bare.sources, "load", lambda *a: [{**r, **kw} for r in load(*a)])  # noqa: E731
+    with_row(config={"vins": [], "cars": []})
+    assert asked() == 2
+    with_row(config={"vins": [ALPHA], "cars": []})
+    assert asked() == 1
+    monkeypatch.setenv("TESLAMATE_DB_URL", "postgresql://tm:pw@tm.lan:5432/teslamate")
+    with_row(plain=None)
+    assert asked() == 2, "on the row in use, .env's, and not again on the one that cannot be read"

@@ -2823,7 +2823,7 @@ def api_methods_allowed(scope) -> list[str]:
     return sorted(allowed)
 
 
-GUESTS_OUT = re.compile(r"/settings/(sources|energy|alerts|import)(/|$)")
+GUESTS_OUT = re.compile(r"/settings/(sources|energy|alerts|import|teslamate)(/|$)")
 
 
 @site.middleware("http")
@@ -6276,11 +6276,11 @@ def software_page(request: Request):
 
 def set_hidden(kind: str, ref_id: int, hidden: bool) -> None:
     with db() as conn:
+        teslamate_gone.by_hand(conn, kind, ref_id)
         if hidden:
             conn.execute("INSERT INTO cc_hidden (kind, ref_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (kind, ref_id))
         else:
             conn.execute("DELETE FROM cc_hidden WHERE kind = %s AND ref_id = %s", (kind, ref_id))
-        teslamate_gone.by_hand(conn, kind, ref_id)
         if kind == "drive":  # the car's recent Wh/mi counts the drives the lists show: work it out again at the next pass
             conn.execute("UPDATE cc_vehicle_facts SET recent_updated_at = NULL WHERE vin = (SELECT vin FROM trips WHERE id = %s)", (ref_id,))
         conn.commit()
@@ -6890,8 +6890,10 @@ def settings_render(request: Request, section: str, **extra) -> HTMLResponse:
             imp={**IMPORTS.view(), "hidden": hidden_cars(), "typed": IMPORTS.take_typed(), "mate": bool(eff["teslamate"]["url"]), "fi": bool(eff["teslafi"])},
         )
         if eff["teslamate"]["url"]:
+            followed = eff["teslamate"]["vins"]  # none ticked follows them all
             with db() as conn:
-                ctx["gone"] = [{**g, "car": names.get(g["vin"], g["vin"][-6:])} for g in teslamate_gone.asked(conn, datetime.now(timezone.utc)) if g["vin"] not in hidden_cars()]
+                gone = teslamate_gone.asked(conn, datetime.now(timezone.utc))
+            ctx["gone"] = [{**g, "car": names.get(g["vin"], g["vin"][-6:])} for g in gone if g["vin"] not in hidden_cars() and (not followed or g["vin"] in followed)]
         try:
             ctx["pw_card"] = energypage.cars_card(energy_config(), tesla_energy_scope())
         except Exception as err:  # noqa: BLE001 - the page does not wait on the Powerwall's line

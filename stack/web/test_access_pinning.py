@@ -398,7 +398,7 @@ def test_a_proxy_nobody_named_is_shown_with_the_line_to_add():
 # ---- who may change the cars' accounts and the addresses the site calls
 
 
-@pytest.mark.parametrize("path", ["/settings/sources", "/settings/sources/tesla/app", "/settings/energy/relay", "/settings/alerts/channel/ntfy/test"])
+@pytest.mark.parametrize("path", ["/settings/sources", "/settings/sources/tesla/app", "/settings/energy/relay", "/settings/alerts/channel/ntfy/test", "/settings/teslamate/gone"])
 def test_a_guest_access_lets_in_cannot_change_what_only_an_owner_may(team, monkeypatch, path):
     app, client = team
     pinned(app)

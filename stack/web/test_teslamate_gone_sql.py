@@ -1,11 +1,13 @@
 """Drives and charges deleted in TeslaMate are hidden here, against a real Postgres (pgserver): never deleted, never
 another source's or one changed here, and nothing when TeslaMate's database was lost or put back from a backup."""
 
+import threading
 from datetime import timezone
 
 import pytest
 
 import chargers
+import driveedits
 import teslamate_gone
 
 pytest.importorskip("pgserver")
@@ -222,6 +224,26 @@ def test_one_hidden_by_hand_after_an_unhide_is_theirs(held):
     put_back(held, r)
     held.look(3)
     assert hidden(held) == [("drive", r["start_date"])]
+
+
+def test_hiding_by_hand_waits_for_a_look_under_way(held):
+    delete(held, "drives")
+    held.look(1), held.look(2)
+    i = rows(held, "SELECT ref_id FROM cc_hidden")[0]["ref_id"]
+
+    def by_hand():
+        with held.ours() as c:
+            teslamate_gone.by_hand(c, "drive", i)
+
+    with held.ours() as c:
+        driveedits.lock(c, VIN)  # a look has begun, and has read what it hid
+        t = threading.Thread(target=by_hand)
+        t.start()
+        t.join(0.5)
+        assert t.is_alive(), "or the look would show again what was just hidden"
+        c.commit()
+    t.join(10)
+    assert not t.is_alive() and rows(held, "SELECT hid FROM cc_teslamate_rows WHERE settled")[0]["hid"] == []
 
 
 def test_a_drive_whose_missed_start_was_filled_in_is_still_the_same_one(held):
